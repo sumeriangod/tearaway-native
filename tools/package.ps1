@@ -4,7 +4,7 @@
   nothing is published, tagged or uploaded.
 .DESCRIPTION
   Builds Release with tools\build.ps1 -Config Release unless -SkipBuild, checks the actual CMake cache, compiler commands
-  and pending work, then stages tearaway.exe and trg-updater.exe without their debug information, the MSYS2 DLLs it
+  and pending work, then stages tearaway.exe without its debug information, the MSYS2 DLLs it
   loads, the separately built DLSS bridge, README.txt, LICENSE.txt, the licence texts and recomplauncher.json.
   Debug information goes to dist\<name>-symbols\, outside the ZIP.
   The staging folder is checked by tools\check-release-folder.ps1 before the ZIP is written, and the finished ZIP and
@@ -19,6 +19,8 @@
   Passes -Clean to tools\build.ps1 (deletes build\cmake\clang64-release first).
 .PARAMETER VerifyOnly
   Only checks an existing staged folder or ZIP with tools\check-release-folder.ps1, then exits.
+.PARAMETER OutDir
+  Writes the package and symbols to this directory. Defaults to dist in the checkout.
 .EXAMPLE
   .\tools\package.ps1
   .\tools\package.ps1 -VerifyOnly dist\TearawayNative-v0.7.0-windows-x64
@@ -29,7 +31,8 @@ param(
     [switch]$SkipBuild,
     [switch]$Clean,
     [string]$VerifyOnly,
-    [string]$DlssSdkRoot = $env:TEAR_DLSS_SDK_ROOT
+    [string]$DlssSdkRoot = $env:TEAR_DLSS_SDK_ROOT,
+    [string]$OutDir
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -51,7 +54,6 @@ if ($VerifyOnly) {
 $config = 'Release'
 $buildDir = Get-BuildConfigDirectory $config
 $loader = Join-Path $buildDir 'bin\tearaway.exe'
-$updater = Join-Path $buildDir 'bin\trg-updater.exe'
 $tc = Resolve-Toolchain 'auto'
 $bin = $tc.Bin
 $prefix = Split-Path $bin -Parent
@@ -123,7 +125,8 @@ $cmake = Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw
 if ($cmake -notmatch '(?m)^project\(tearaway_unfolded VERSION ([0-9]+\.[0-9]+\.[0-9]+)') { Stop-Tool 'project VERSION not found in CMakeLists.txt' }
 $version = $Matches[1]
 $name = "TearawayNative-v$version-windows-x64"
-$dist = Join-Path $root 'dist'
+$dist = if ($OutDir) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir) }
+        else { Join-Path $root 'dist' }
 $stage = Join-Path $dist $name
 $symbols = Join-Path $dist "$name-symbols"
 $zip = Join-Path $dist "$name.zip"
@@ -177,19 +180,18 @@ if ($releaseProblems.Count) {
     Stop-Tool ("the official package requires a completed Release build: " + ($releaseProblems -join '; '))
 }
 if (-not (Test-Path -LiteralPath $loader)) { Stop-Tool "Missing $loader (run without -SkipBuild)" }
-if (-not (Test-Path -LiteralPath $updater)) { Stop-Tool "Missing $updater (run without -SkipBuild)" }
 $built = (Get-Item -LiteralPath $loader).VersionInfo.ProductVersion
 if ($built -ne $version) { Stop-Tool "tearaway.exe is version $built, CMakeLists.txt says $version (run without -SkipBuild)" }
 
 New-Item -ItemType Directory -Force $dist | Out-Null
 $distItem = Get-Item -LiteralPath $dist
-if ($distItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Tool 'dist must be a regular directory' }
+if ($distItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-Tool 'The output directory must be a regular directory' }
 foreach ($old in @($stage, $symbols, $zip, $shaFile, (Join-Path $dist "$name.sha256"))) {
     if (Test-Path -LiteralPath $old) {
         $item = Get-Item -LiteralPath $old
         if ((Split-Path -Parent $item.FullName) -ne $distItem.FullName -or
             ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            Stop-Tool 'Refusing to replace a release artifact outside dist'
+            Stop-Tool 'Refusing to replace a release artifact outside the output directory'
         }
         Remove-Item -LiteralPath $item.FullName -Recurse -Force
     }
@@ -197,7 +199,7 @@ foreach ($old in @($stage, $symbols, $zip, $shaFile, (Join-Path $dist "$name.sha
 $licenses = Join-Path $stage 'licenses'
 New-Item -ItemType Directory $stage, $licenses, $symbols | Out-Null
 
-# The released programs carry no link time stamp (linked with --no-insert-timestamp) and no COFF symbol table.
+# tearaway.exe links without a time stamp and ships without a COFF symbol table.
 function Test-ReleaseProgram([string]$Path) {
     $bytes = [IO.File]::ReadAllBytes($Path)
     $pe = [BitConverter]::ToInt32($bytes, 0x3c)
@@ -209,32 +211,22 @@ function Test-ReleaseProgram([string]$Path) {
 
 Write-Step 'Staging tearaway.exe without debug information, symbols or debug link'
 $debugFile = Join-Path $symbols 'tearaway.debug'
+$stageLoader = Join-Path $stage 'tearaway.exe'
 & $objcopy --only-keep-debug $loader $debugFile
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --only-keep-debug failed' }
 # No debug link: its section name needs a COFF string table, which would sit after the last section. The symbols
 # folder belongs to this version and the linker's build id stays in the program; nothing reads the debug link.
-& $objcopy --strip-all $loader (Join-Path $stage 'tearaway.exe')
+& $objcopy --strip-all $loader $stageLoader
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --strip-all failed' }
-foreach ($problem in Get-PeDebugMetadataProblems (Join-Path $stage 'tearaway.exe')) { Stop-Tool $problem }
-
-Write-Step 'Staging trg-updater.exe without debug information or symbols'
-$updaterDebug = Join-Path $symbols 'trg-updater.debug'
-& $objcopy --only-keep-debug $updater $updaterDebug
-if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --only-keep-debug failed on trg-updater.exe' }
-& $objcopy --strip-all "--add-gnu-debuglink=$updaterDebug" $updater (Join-Path $stage 'trg-updater.exe')
-if ($LASTEXITCODE -ne 0) { Stop-Tool 'llvm-objcopy --strip-all failed on trg-updater.exe' }
-foreach ($program in 'tearaway.exe', 'trg-updater.exe') {
-    $problem = Test-ReleaseProgram (Join-Path $stage $program)
-    if ($problem) { Stop-Tool "${program}: $problem" }
-}
+foreach ($problem in Get-PeDebugMetadataProblems $stageLoader) { Stop-Tool $problem }
+$problem = Test-ReleaseProgram $stageLoader
+if ($problem) { Stop-Tool "tearaway.exe: $problem" }
 
 Write-Step 'Staging the DLSS bridge'
 Copy-Item -LiteralPath $bridgeDll $stage
 
 Write-Step 'Staging the imported DLLs'
 $dlls = Get-DllClosure $loader $dllDirs $objdump
-$updaterDlls = Get-DllClosure $updater $dllDirs $objdump
-foreach ($dllName in $updaterDlls.Keys) { if (-not $dlls.Contains($dllName)) { $dlls[$dllName] = $updaterDlls[$dllName] } }
 $owners = [ordered]@{}
 $ffmpegDlls = @()
 foreach ($dll in $dlls.Values) {
@@ -358,10 +350,8 @@ Write-Host 'RELEASE PACKAGE READY (nothing was published)' -ForegroundColor Gree
 Write-Host "  Folder:   $stage ($(Format-Size $stageBytes), $($files.Count) files)"
 Write-Host "  ZIP:      $zip ($(Format-Size (Get-Item -LiteralPath $zip).Length))"
 Write-Host "  SHA-256:  $hash"
-foreach ($program in 'tearaway.exe', 'trg-updater.exe') {
-    Write-Host ("  {0} SHA-256: {1}" -f $program, (Get-FileHash -LiteralPath (Join-Path $stage $program) -Algorithm SHA256).Hash.ToLowerInvariant())
-}
-Write-Host '  VirusTotal: scan the ZIP, both programs and the AppImage on their own (docs\RELEASE_SECURITY.md)'
+Write-Host "  tearaway.exe SHA-256: $((Get-FileHash -LiteralPath $stageLoader -Algorithm SHA256).Hash.ToLowerInvariant())"
+Write-Host '  VirusTotal: scan the ZIP and its binaries before publishing (docs\RELEASE_SECURITY.md)'
 Write-Host "  Symbols:  $symbols (not in the package)"
-Write-Host "  Loader:   $(Format-Size (Get-Item -LiteralPath $loader).Length) built, $(Format-Size (Get-Item -LiteralPath (Join-Path $stage 'tearaway.exe')).Length) packaged"
+Write-Host "  Loader:   $(Format-Size (Get-Item -LiteralPath $loader).Length) built, $(Format-Size (Get-Item -LiteralPath $stageLoader).Length) packaged"
 Write-Host "  DLLs:     $($dlls.Count), $(Format-Size $dllBytes)"

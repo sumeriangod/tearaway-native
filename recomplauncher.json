@@ -52,9 +52,32 @@
       ]
     },
     {
+      "id": "render_resolution",
+      "label": "Render resolution",
+      "help": "Sets the base resolution of the game and HUD on the next launch. Render scale and DLSS can lower the 3D resolution.",
+      "group": "Graphics",
+      "defaults": { "render_resolution": "native" },
+      "choices": [
+        { "label": "1080p", "set": { "render_resolution": "native" } },
+        { "label": "1440p", "set": { "render_resolution": "1440p" } },
+        { "label": "4K (2160p)", "set": { "render_resolution": "4K" } }
+      ]
+    },
+    {
+      "id": "tearaway_gameplay_rate",
+      "label": "Gameplay frame rate",
+      "help": "60 FPS is recommended. At 120 FPS, performance and animation timing can vary by scene. Set Presentation rate to 120 FPS or higher and restart.",
+      "group": "Gameplay",
+      "defaults": { "tearaway_gameplay_rate": "60" },
+      "choices": [
+        { "label": "60 FPS (Original)", "set": { "tearaway_gameplay_rate": "60" } },
+        { "label": "Up to 120 FPS (Highly Experimental)", "set": { "tearaway_gameplay_rate": "120" } }
+      ]
+    },
+    {
       "id": "frame_rate",
       "label": "Presentation rate",
-      "help": "Sets how often frames reach the screen. The game keeps its own timing. Higher rates repeat frames up to the display refresh rate.",
+      "help": "Sets how often frames reach the screen. Rates above the gameplay rate can repeat frames up to the display refresh rate.",
       "group": "Display",
       "defaults": { "frame_rate": "60" },
       "choices": [

@@ -18,12 +18,15 @@ typedef struct {
     const char *build_version;  /* "1.06": which build of the title this is, so each keeps its own pipeline cache; "" if unknown */
     const char *game_dir;       /* Installed app0, used to read original shaders for first-run preparation. */
     const char *aspect_ratio;  /* Aspect ratio selected by the loader for this session. */
+    const char *render_resolution; /* Effective render preset after validation. */
+    unsigned guest_vblank_hz; /* Effective guest clock, checked before VideoOut starts. */
 } AlnGpuConfig;
 #define ALN_GPU_FEATURE_RENDER_RESOLUTION (1u << 0)
 #define ALN_GPU_FEATURE_GAMEPLAY_FRAME_RATE (1u << 1)
 #define ALN_GPU_FEATURE_SKIP_INTRO (1u << 2)
 #define ALN_GPU_FEATURE_SCENE_SCALE (1u << 4)
-#define ALN_GPU_FEATURE_TEARAWAY_ULTRAWIDE (1u << 5)
+#define ALN_GPU_FEATURE_TEARAWAY_DISPLAY (1u << 5)
+#define ALN_GPU_FEATURE_TEARAWAY_FRAME_CLOCK (1u << 6)
 /* 1 when a video core is linked in, 0 for the stub. */
 int alngpu_available(void);
 /* Registers kernel event queues (needed with or without graphics). */

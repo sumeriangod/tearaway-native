@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The Frame rate setting as presentation timing. The game runs at least one simulation step per frame and waits for
-// each flip, which completes on the 60 Hz guest vblank, so the vblank and the flips stay exactly as they are: the
-// setting only chooses which flips reach the window and how often the last frame is shown again between two flips.
+// Presentation timing filters guest flips and schedules repeats independently of the guest clock.
 #pragma once
 
 #include <algorithm>
@@ -71,32 +69,40 @@ constexpr int EffectiveRenderHz(int setting, double display_hz = 0.0) {
 }
 
 // Presentations per second the host schedules, new frames and repeats together; 0 = only the game's own flips.
-constexpr unsigned RepeatCadenceHz(int setting, double display_hz = 0.0) {
+constexpr unsigned RepeatCadenceHz(int setting, double display_hz = 0.0, unsigned guest_hz = kGameHz) {
     if (!IsHighRate(setting)) {
         return 0u;
     }
     const int hz = EffectiveRenderHz(setting, display_hz);
     const int cadence = hz == 0 ? kUnlimitedCadenceHz : std::min(hz, kUnlimitedCadenceHz);
-    return cadence > kGameHz ? static_cast<unsigned>(cadence) : 0u;
+    return static_cast<unsigned>(cadence) > guest_hz ? static_cast<unsigned>(cadence) : 0u;
 }
 
-// Which flips reach the window; every flip is still consumed. 30 shows a flip once two vblanks have passed since the
-// last one shown: a game flipping every vblank shows every second flip, and one already at 30 or slower, by its flip
-// rate or by its own frame time, is shown whole and never halved.
+// Every flip is consumed. Count elapsed vblanks so a slow game can show every new image.
 class FlipFilter {
 public:
+    explicit FlipFilter(unsigned guest_hz = kGameHz) : guest_hz_(guest_hz) {}
+
     bool Presents(int setting, std::uint64_t vblank) {
-        // The vblank count restarts when the port is reopened.
-        const bool show = RenderFps(setting) != 30 || !shown_ || vblank < last_ || vblank - last_ >= 2;
-        if (show) {
-            shown_ = true;
-            last_ = vblank;
+        const unsigned fps = RenderFps(setting);
+        const auto elapsed = vblank - last_;
+        const bool first = !started_ || vblank < last_;
+        started_ = true;
+        last_ = vblank;
+        if (first || !fps || fps >= guest_hz_ || elapsed >= (guest_hz_ + fps - 1) / fps) {
+            credit_ = 0;
+            return true;
         }
-        return show;
+        credit_ += static_cast<unsigned>(elapsed) * fps;
+        if (credit_ < guest_hz_) return false;
+        credit_ -= guest_hz_;
+        return true;
     }
 
 private:
-    bool shown_ = false;
+    const unsigned guest_hz_;
+    bool started_ = false;
+    unsigned credit_ = 0;
     std::uint64_t last_ = 0;
 };
 

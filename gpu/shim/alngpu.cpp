@@ -227,12 +227,18 @@ static_assert(ALN_GPU_FEATURE_RENDER_RESOLUTION == AlnSettings::RenderResolution
 static_assert(ALN_GPU_FEATURE_GAMEPLAY_FRAME_RATE == AlnSettings::GameplayFrameRate);
 static_assert(ALN_GPU_FEATURE_SKIP_INTRO == AlnSettings::SkipIntro);
 static_assert(ALN_GPU_FEATURE_SCENE_SCALE == AlnSettings::SceneScale);
-static_assert(ALN_GPU_FEATURE_TEARAWAY_ULTRAWIDE == AlnSettings::TearawayUltrawide);
+static_assert(ALN_GPU_FEATURE_TEARAWAY_DISPLAY == AlnSettings::TearawayDisplay);
+static_assert(ALN_GPU_FEATURE_TEARAWAY_FRAME_CLOCK == AlnSettings::TearawayFrameClock);
 
 extern "C" int alngpu_init(const AlnGpuConfig* config) {
     AlnSettings::Load(config->settings_file);
+    EmulatorSettings.SetVblankFrequency(config->guest_vblank_hz);
+    AlnSettings::Get().tearaway_gameplay_rate = EmulatorSettings.GetVblankFrequency();
     if (config->aspect_ratio) {
         AlnSettings::Get().aspect_ratio = config->aspect_ratio;
+    }
+    if (config->render_resolution) {
+        AlnSettings::Get().render_resolution = config->render_resolution;
     }
     Vulkan::ShaderRecipes::SetGameDirectory(config->game_dir);
     SelectRenderer();

@@ -52,6 +52,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kAnisotropyKey, "0"},
     {kGpuWriteThroughKey, "0"},
     {kFrameRateKey, "60"},
+    {frame_rate::kTearawayRateKey, "60"},
     {kGameplayFrameRateKey, kDefaultGameplayFrameRate},
     {kShowFpsTitleKey, "0"},
     {kShowResolutionTitleKey, "0"},
@@ -193,6 +194,7 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     if (key == kGameplayFrameRateKey) {
         return one_of({"30", "60"});
     }
+    if (key == frame_rate::kTearawayRateKey) return one_of({"60", "120"});
     if (key == kGameLanguageKey || key == kUsGameLanguageKey) {
         const auto languages = GameLanguagesForTitle(key == kUsGameLanguageKey ? TEARAWAY_US_TITLE_ID : "");
         return value == kDefaultGameLanguage || FindGameLanguage(value, languages) != nullptr;
@@ -415,11 +417,9 @@ bool LauncherWanted(bool game_ready, bool show_setting, bool shift_held, bool sk
 
 extern "C" int aln_render_resolution(const char* settings_file, const char* image_dir) {
     using namespace aln;
-    if (RestrictedToNativeResolution(BuildOfImageDir(image_dir))) {
-        return 0;
-    }
     const LauncherSettings settings(PathFromUtf8(settings_file ? settings_file : ""));
-    return aln_resolution_index(settings.Get(kRenderResolutionKey, kNativeResolution).c_str());
+    const int index = aln_resolution_index(settings.Get(kRenderResolutionKey, kNativeResolution).c_str());
+    return RenderResolutionName(BuildOfImageDir(image_dir), aln_resolutions[index]) ? index : 0;
 }
 
 extern "C" int aln_aspect_ratio(const char* settings_file, const char* image_dir) {
@@ -495,6 +495,11 @@ extern "C" int aln_gameplay_frame_rate(const char* settings_file) {
     return aln_parse_gameplay_frame_rate(settings.Get(kGameplayFrameRateKey, kDefaultGameplayFrameRate).c_str());
 }
 
+extern "C" int aln_tearaway_gameplay_rate(const char* settings_file) {
+    const aln::LauncherSettings settings(aln::PathFromUtf8(settings_file ? settings_file : ""));
+    return aln::frame_rate::TearawayRate(settings.Get(aln::frame_rate::kTearawayRateKey, "60"));
+}
+
 extern "C" int aln_asian_menu_buttons(const char* settings_file) {
     using namespace aln;
     if (!settings_file || !*settings_file) {
@@ -564,6 +569,16 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
 
     const std::string mode = settings.Get(kDisplayModeKey, "windowed");
     const frame_rate::Config rates = SavedFrameRate(settings);
+    if (run && run->tearaway_active_hz) {
+        out += std::string("Tearaway timing config: build=") + (build_label ? build_label : "unknown") +
+               " requested=" + settings.Get(frame_rate::kTearawayRateKey, "60") + "Hz active=" +
+               std::to_string(run->tearaway_active_hz) + "Hz presentation=" +
+               (rates.presented ? std::to_string(rates.presented) : "unlimited") + " render=" +
+               std::to_string(run->render_width) + "x" + std::to_string(run->render_height) +
+               " scale=" + settings.Get(kRenderScaleKey, "100") + "% upscaler_requested=" +
+               settings.Get(kUpscaleKey, "off") + " vsync=" + OnOff(settings.GetBool(kVSyncKey, true)) +
+               " samples=" + (run->tearaway_timing_ready ? "on\n" : "unavailable\n");
+    }
     if (build && build->frame_rate) {
         line("Frame rate " + frame_rate::Label(rates));
     } else {

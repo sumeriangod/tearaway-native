@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <optional>
+#include <utility>
 #include <pthread.h>
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -1610,8 +1612,13 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
         case PM4ItOpcode::SetQueueReg: {
             const auto* set_data = reinterpret_cast<const PM4CmdSetQueueReg*>(header);
-            LOG_WARNING(Render, "Encountered compute SetQueueReg: vqid = {}, reg_offset = {:#x}",
-                        set_data->vqid.Value(), set_data->reg_offset.Value());
+            static thread_local std::optional<std::pair<u32, u32>> last_queue_reg;
+            const std::pair<u32, u32> queue_reg{set_data->vqid.Value(), set_data->reg_offset.Value()};
+            if (last_queue_reg != queue_reg) {
+                LOG_WARNING(Render, "Encountered compute SetQueueReg: vqid = {}, reg_offset = {:#x}",
+                            queue_reg.first, queue_reg.second);
+                last_queue_reg = queue_reg;
+            }
             break;
         }
         case PM4ItOpcode::DispatchDirect: {

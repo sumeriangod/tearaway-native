@@ -176,11 +176,7 @@ function Get-ReleaseBuildProblems([string]$BuildDirectory, [string]$BinaryName =
             return $problems.ToArray()
         }
     }
-    $gateTargets = @('tearaway')
-    if ($env:OS -eq 'Windows_NT' -and $targets -match '(?m)^trg-updater:') {
-        $gateTargets += 'trg-updater'
-    }
-    $commands = & $ninjaPath -C $BuildDirectory -t commands @gateTargets 2>&1 | Out-String
+    $commands = & $ninjaPath -C $BuildDirectory -t commands tearaway 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         $problems.Add('the Release compile and link commands could not be read')
     } else {
@@ -207,7 +203,7 @@ function Get-ReleaseBuildProblems([string]$BuildDirectory, [string]$BinaryName =
             }
         }
         if ($env:OS -eq 'Windows_NT') {
-            $links = @($lines | Where-Object { $_ -notmatch '\s-c\s' -and $_ -match 'bin[\\/](tearaway|trg-updater)' })
+            $links = @($lines | Where-Object { $_ -notmatch '\s-c\s' -and $_ -match 'bin[\\/]tearaway' })
             $stamped = @($links | Where-Object { $_ -notmatch '--no-insert-timestamp' })
             if (-not $links.Count -or $stamped.Count) {
                 $problems.Add('a Windows link command has no --no-insert-timestamp')
@@ -217,7 +213,7 @@ function Get-ReleaseBuildProblems([string]$BuildDirectory, [string]$BinaryName =
     $plan = [IO.Path]::GetTempFileName()
     try {
         Copy-Item -LiteralPath $manifest -Destination $plan -Force
-        $dry = & $ninjaPath -C $BuildDirectory -f $plan -n @gateTargets 2>&1 | Out-String
+        $dry = & $ninjaPath -C $BuildDirectory -f $plan -n tearaway 2>&1 | Out-String
         if ($LASTEXITCODE -ne 0) {
             $problems.Add('the pending-work plan could not be read')
         } elseif ($dry -match '(?m)^\s*\[[0-9]+/[0-9]+\]') {
@@ -229,13 +225,6 @@ function Get-ReleaseBuildProblems([string]$BuildDirectory, [string]$BinaryName =
     $binary = Join-Path $BuildDirectory ('bin\' + $BinaryName)
     if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
         $problems.Add("missing $binary")
-    }
-    if ($gateTargets -contains 'trg-updater') {
-        $updaterBin = Join-Path $BuildDirectory 'bin\trg-updater.exe'
-        if (-not (Test-Path -LiteralPath $updaterBin -PathType Leaf) -and
-            -not (Test-Path -LiteralPath (Join-Path $BuildDirectory 'bin\trg-updater') -PathType Leaf)) {
-            $problems.Add("missing $updaterBin")
-        }
     }
     return $problems.ToArray()
 }

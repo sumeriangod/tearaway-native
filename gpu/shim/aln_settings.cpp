@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "aln_settings.h"
 #include "aln_frame_pacing.h"
+#include "aln_frame_rate_choice.h"
 #include "aln_graphics.h"
 #include "aln_keys.h"
 
@@ -97,6 +98,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.skip_intro = ParseBool(value, v.skip_intro);
     } else if (key == "frame_rate") {
         v.frame_rate = AlnFramePacing::ParseFrameRate(value);
+    } else if (key == aln::frame_rate::kTearawayRateKey) {
+        v.tearaway_gameplay_rate = aln::frame_rate::TearawayRate(value);
     } else if (key == "gameplay_frame_rate") {
         v.gameplay_frame_rate = value == "60" ? 60 : 30;
     } else if (key == "gpu_write_through") {

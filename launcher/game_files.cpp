@@ -578,8 +578,7 @@ extern "C" int aln_game_build(const char* image_dir, AlnGameBuild* out) {
     out->label = build->label;
     out->resolution_sites = build->resolution_sites.data();
     out->resolution_site_count = build->resolution_sites.size();
-    out->display_data_offset = build->display_data_offset;
-    out->paper_widget_widths_offset = build->paper_widget_widths_offset;
+    out->tearaway_display = build->tearaway_display;
     out->scene_scale = build->scene_scale;
     out->frame_rate = build->frame_rate;
     out->title_id = build->title_id;

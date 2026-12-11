@@ -273,7 +273,8 @@ void TestOptionsRow() {
     int frame_rate_rows = 0;
     for (const Setting& setting : kSettings) {
         CHECK(std::string(setting.key) != aln::kGameplayFrameRateKey);
-        CHECK(std::string(setting.label) != "Gameplay frame rate");
+        if (std::string(setting.label) == fr::kTearawayRateLabel)
+            CHECK(setting.feature == AlnSettings::TearawayFrameClock && setting.apply == Apply::Restart);
         frame_rate_rows += std::string(setting.label) == "Frame rate";
     }
     CHECK(frame_rate_rows == 1);
@@ -378,8 +379,39 @@ void TestPresentationOnlyMenu() {
 void TestTearawayOptions() {
     using namespace AlnOptions;
     Session game("tearaway-options.ini", "aspect_ratio=16:9\nwindow_width=1920\nwindow_height=1080\n");
-    game.values.features = AlnSettings::TearawayUltrawide | AlnSettings::SceneScale | AlnSettings::VulkanPresentation;
+    game.values.features = AlnSettings::TearawayDisplay | AlnSettings::SceneScale | AlnSettings::VulkanPresentation;
     Options options(game.values);
+    const auto resolution = SettingOf(Id::RenderResolution, game.values);
+    const auto rate = SettingOf(Id::TearawayGameplayRate, game.values);
+    CHECK(!Available(rate, game.values) && !options.Choose(rate.id, "120").changed);
+    game.values.features |= AlnSettings::TearawayFrameClock;
+    CHECK(Available(rate, game.values) && options.Shown(rate.id) == "60");
+    CHECK(!options.Choose(rate.id, "90").changed && options.Choose(rate.id, "120").saved);
+    CHECK(options.Pending(rate.id) && game.values.tearaway_gameplay_rate == 60 &&
+          aln_tearaway_gameplay_rate(game.path.c_str()) == 120);
+    const aln::LauncherSettings settings(aln::PathFromUtf8(game.path));
+    AlnRunSettings run{"CUSA00562 1.04", 1920, 1080, "native", "16:9", 120, 1};
+    CHECK(aln::SettingsSummary(settings, nullptr, &run).find(
+              "requested=120Hz active=120Hz presentation=60 render=1920x1080") != std::string::npos);
+    run.tearaway_active_hz = 60;
+    run.tearaway_timing_ready = 0;
+    const auto fallback = aln::SettingsSummary(settings, nullptr, &run);
+    CHECK(fallback.find("requested=120Hz active=60Hz") != std::string::npos &&
+          fallback.find("samples=unavailable") != std::string::npos);
+    CHECK(options.Shown(Id::FrameRate) == "60");
+    AlnSettings::Values next;
+    CHECK(AlnSettings::Read(game.path, next) && next.tearaway_gameplay_rate == 120);
+    CHECK(options.Choose(rate.id, "60").saved && !options.Pending(rate.id));
+    CHECK(fr::TearawayRate("144") == 60 && fr::TearawayRate("0") == 60);
+    CHECK(Available(resolution, game.values) && resolution.choices.size() == 3);
+    CHECK(ChoiceIndex(resolution, "native") == 0 && ChoiceIndex(resolution, "1440p") == 1 &&
+          ChoiceIndex(resolution, "4K") == 2);
+    CHECK(!options.Choose(Id::RenderResolution, "1800p").changed);
+    CHECK(options.Choose(Id::RenderResolution, "4K").saved && options.Pending(Id::RenderResolution));
+    CHECK(game.values.render_resolution == "native" && ValueOf("render_resolution", game.path) == "4K");
+    AlnSettings::Values restarted;
+    CHECK(AlnSettings::Read(game.path, restarted) && restarted.render_resolution == "4K");
+    CHECK(options.Choose(Id::RenderResolution, "native").saved && !options.Pending(Id::RenderResolution));
     const auto aspect = SettingOf(Id::AspectRatio, game.values);
     CHECK(Available(aspect, game.values) && aspect.choices.size() == 2);
     CHECK(!options.Choose(Id::AspectRatio, "32:9").changed);

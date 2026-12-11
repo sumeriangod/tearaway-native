@@ -50,7 +50,13 @@ inline constexpr PresentationChoice kPresentationChoices[] = {
 };
 inline constexpr char kPresentationLabel[] = "Presentation rate";
 inline constexpr char kPresentationHelp[] =
-    "Sets how often frames reach the screen. The game keeps its own timing. Higher rates repeat frames up to the display refresh rate.";
+    "Sets how often frames reach the screen. Rates above the gameplay rate can repeat frames up to the display refresh rate.";
+
+inline constexpr char kTearawayRateKey[] = "tearaway_gameplay_rate";
+inline constexpr char kTearawayRateLabel[] = "Gameplay frame rate";
+inline constexpr char kTearawayRateHelp[] =
+    "60 FPS is recommended. At 120 FPS, performance and animation timing can vary by scene. Set Presentation rate to 120 FPS or higher and restart.";
+constexpr int TearawayRate(std::string_view value) { return value == "120" ? 120 : 60; }
 
 struct Config {
     int gameplay;

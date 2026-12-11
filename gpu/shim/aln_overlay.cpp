@@ -36,6 +36,8 @@
 #include "imgui_impl_vulkan.h"
 #include "runtime_cheats.h"
 #include "tearaway_pad_prompts.h"
+#include "tearaway_frame_clock.h"
+#include "aln_toggles.h"
 #include "trophies/tearaway_catalog.h"
 #include "trophies/trophy_runtime.h"
 #include "trophies/trophy_service.h"
@@ -462,8 +464,12 @@ void PressCheatMenuKey(bool repeat) {
 
 void ToggleVisualDiagnostics() {
     const auto now = std::chrono::steady_clock::now();
-    const auto lines = AlnVisualDiag::session.Active() ? AlnVisualDiag::session.Stop(now, false)
-                                                       : AlnVisualDiag::session.Start(now);
+    const bool starting = !AlnVisualDiag::session.Active();
+    if (starting) {
+        char timing[384];
+        if (tearaway_timing_report(AlnStats::SteadyNs(), true, timing, sizeof(timing))) aln_log_line(stdout, timing);
+    }
+    const auto lines = starting ? AlnVisualDiag::session.Start(now) : AlnVisualDiag::session.Stop(now, false);
     for (const auto& line : lines) {
         aln_log_line(stdout, line.c_str());
     }

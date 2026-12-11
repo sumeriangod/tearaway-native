@@ -536,6 +536,26 @@ std::string Filler(size_t bytes, const std::string& word = "Runtime") {
     return text;
 }
 
+void TestExportTimingMarks() {
+    TempFolder temp;
+    const auto user = temp.path / "user";
+    const std::string private_path = (temp.path / "Private profile").string();
+    std::string log = kGameplaySession + "Tearaway timing config: requested=120Hz active=120Hz\n" + Filler(32 * 1024);
+    for (int i = 1; i <= 32; ++i) {
+        log += "Tearaway timing: t=" + std::to_string(i * 10) + "s physics_est=1.000x\n";
+        if (i <= 5) log += "Tearaway timing mark: t=" + std::to_string(i * 10 + 1) + "s " + private_path + "\n";
+    }
+    const auto file = WriteLog(temp.path, LogName(1), log + Filler(512 * 1024), 0);
+    const auto report = ExportDiagnostics(user, temp.path, file, {}, {private_path});
+    CHECK(report.error.empty());
+    const std::string text = ReadAll(report.path);
+    CHECK(Has(text, "Tearaway timing config: requested=120Hz active=120Hz"));
+    CHECK(!Has(text, "timing mark: t=11s") && !Has(text, private_path));
+    CHECK(CountOf(text, "Tearaway timing mark:") == 4);
+    CHECK(Has(text, "timing: t=20s physics_est=1.000x\nTearaway timing mark: t=21s"));
+    CHECK(!Has(text, "timing: t=200s") && Has(text, "timing: t=210s") && Has(text, "timing: t=320s"));
+}
+
 // ALN-GNXP8B: the capture the player took from the F1 menu reaches the report even when the log's end no longer holds it.
 void TestVisualDiagnosticsKeptInClippedReport() {
     TempFolder temp;
@@ -2691,6 +2711,7 @@ void TestDamagedHistoryIsKeptByBothLaunchers() {
 
 int main() {
     TestLocalProfileTools();
+    TestExportTimingMarks();
     TestVisualDiagnosticsKeptInClippedReport();
     TestVisualDiagnosticsAcrossChunksAndScrubbed();
     TestVisualDiagnosticsLimits();

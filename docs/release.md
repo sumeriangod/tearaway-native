@@ -8,26 +8,26 @@ read it. Nothing is published, tagged or uploaded by these tools.
 
     pwsh -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1 -DlssSdkRoot <SDK>      # Windows ZIP
     pwsh -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild            # package the existing build
+    pwsh -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild -OutDir dist\scan
     pwsh -NoProfile -ExecutionPolicy Bypass -File tools\package.ps1 -VerifyOnly dist\<name>.zip
 
 `tools\package.ps1` builds with `tools\build.ps1 -Config Release` into `build\cmake\clang64-release` (development and
 test builds stay `RelWithDebInfo`), then builds `tearaway_dlss.dll` separately using Visual Studio 2022 Build Tools (x64),
 the Vulkan SDK and NVIDIA DLSS SDK v310.9.16. Pass the extracted NVIDIA SDK with `-DlssSdkRoot` or set `TEAR_DLSS_SDK_ROOT`.
 The packager also accepts the SDK path from the previous bridge build.
-`-SkipBuild` uses the existing Release executables and bridge.
+`-SkipBuild` uses the existing Release executable and bridge. Use `-OutDir` to stage a candidate alongside the previous ZIP.
 
 The packager checks the CMake cache, compiler commands and that Ninja has no pending work. It stages the files in
 `dist\TearawayNative-v<version>-windows-x64\`, runs `tools\check-release-folder.ps1` on the folder, writes
 `TearawayNative-v<version>-windows-x64.zip` and `.zip.sha256` next to it, then
 extracts the ZIP into a temporary folder and checks it again.
 
-The ZIP holds one folder, `TearawayNative-v<version>-windows-x64`, with `tearaway.exe`, `trg-updater.exe`, the DLLs they
-load (SDL3, the LGPL FFmpeg and the MSYS2 libraries listed in
+The ZIP holds one folder, `TearawayNative-v<version>-windows-x64`, with `tearaway.exe` and the DLLs it
+loads (SDL3, the LGPL FFmpeg and the MSYS2 libraries listed in
 `licenses\MSYS2-PACKAGES.txt`), `README.txt`, `LICENSE.txt`, `licenses\` and `assets\launcher\header-art.png` and
 `sponsor-heart.png`. Nothing else: no game files, PS4 packages, `eboot.bin`, `user`, `user_data`, saves, profiles, logs,
-caches, dumps, symbols, RenderDoc or Vulkan layers, updater workspaces or `trg-updater.log`, developer paths or
-`DEBUG_SAULO` text. The checker verifies the executable version against the folder name, the DLL dependencies and the
-Windows-only imports of `trg-updater.exe`.
+caches, dumps, symbols, RenderDoc or Vulkan layers, the updater executable and its workspaces or logs, developer paths or
+`DEBUG_SAULO` text. The checker verifies the executable version against the folder name and checks the DLL dependencies.
 
 The ZIP also contains the Windows x64 `tearaway_dlss.dll` and the bridge and NVIDIA RTX SDK licence texts.
 The Vulkan renderer loads the bridge when an experimental DLSS mode is selected. **Graphics → Install DLSS** downloads and verifies
@@ -37,15 +37,14 @@ A `RelWithDebInfo`, stale or incomplete build is refused before anything is stag
 The packager puts `recomplauncher.json` next to `tearaway.exe`. The checker compares it byte for byte with the repository
 copy. See [RecompLauncher](#recomplauncher).
 
-`trg-updater.exe` is built by the same MSYS2 CLANG64 CMake build as the game, linked `-static`: its only imports are
-`KERNEL32`, `SHELL32` and the Windows UCRT (`api-ms-win-crt-*`), so it runs from `%TEMP%\trg-update-*` without any DLL of
-the installation. Its debug information goes to `dist\TearawayNative-v<version>-windows-x64-symbols\trg-updater.debug`,
-outside the ZIP.
-
 `tools\test-release-check.ps1` (part of `tools\test.ps1`) runs the checker on placeholder folders and ZIPs that each add
 one forbidden item or damage one thing.
 
 ## Publishing a release
+
+After packaging, scan the final ZIP and the executables and DLLs it ships before publishing the release. Record the
+reports against the SHA-256 of the exact files being released and investigate any detections. If a binary is rebuilt
+or the archive is repackaged, scan the changed files again. [Release security checks](RELEASE_SECURITY.md)
 
 Use the `v<version>` tag in the Tearaway Native repository. Attach the Windows ZIP and its checksum to the same release.
 
@@ -62,7 +61,7 @@ and Vulkan 1.3 requirements declared in the manifest. [RecompLauncher SDK](https
 Setup runs `tearaway.exe --tear-prepare --game=<copy>` with `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. It accepts a
 complete EU 1.04 PKG or a complete extracted EU (`CUSA00562`) or USA (`CUSA01607`) 1.04 folder. Play runs
 `tearaway.exe --tear-skip-launcher` with the same environment. The launcher assigns the data folder, which contains
-`user/tearaway.ini` and `user/savedata`. The display mode, VSync and presentation rate choices write to that INI.
+`user/tearaway.ini` and `user/savedata`. Display mode, VSync, render resolution, gameplay frame rate and presentation rate write to that INI. Both rates default to 60 FPS. The optional gameplay target of up to 120 FPS is highly experimental and takes effect on the next launch.
 
 For validation, save the [format 1 schema](https://github.com/elripalda/RecompLauncher/blob/main/docs/recomplauncher.schema.json)
 to `cache\recomplauncher\recomplauncher.schema.json` or set `ALN_RECOMPLAUNCHER_SCHEMA` to its path. Run
@@ -71,7 +70,7 @@ to `cache\recomplauncher\recomplauncher.schema.json` or set `ALN_RECOMPLAUNCHER_
 ## How the launcher updates itself
 
 The standalone build has no release feed configured. RecompLauncher handles updates for games started with
-`RECOMPLAUNCHER=1`. The built-in updater can be exercised with the local test mode below.
+`RECOMPLAUNCHER=1`. The local updater test supplies `trg-updater.exe` from the build directory.
 
 1. One asynchronous check per launcher session; a failure is silent and never blocks Play. A repository with no
    published release (GitHub answers 404 for `latest`) is not an error.
@@ -85,7 +84,7 @@ The standalone build has no release feed configured. RecompLauncher handles upda
    files, restarts `tearaway.exe` with `--launcher` (the original arguments are kept; `--tear-skip-launcher` and
    `--launcher` are dropped first) and removes the backup, staging folder and job. On any failure it restores the backup
    and restarts the previous program. The helper writes `trg-updater.log` in its workspace.
-5. A release older than the updater does not need to contain `trg-updater.exe`: the running build supplies the helper.
+5. The local test applies the replacement using the copy of the helper supplied from the build directory.
 
 Protected, never part of the manifest and never touched: `game`, `user`, `user_data`, `user_data.migrating`, `logs`,
 `cache`, `content`, `save`, `saves`, `savedata`, `settings`, `profiles`, `achievements`, `trophy`, `trophies`,
@@ -125,10 +124,11 @@ replaced by a public release of the same version) is covered by `aln-update-test
     .\tools\package.ps1 -VerifyOnly "dist\$name"
     .\tools\package.ps1 -VerifyOnly "dist\$name.zip"
 
-    # 2. A disposable extraction.
+    # 2. A disposable extraction with the helper for this local test.
     $test = Join-Path $env:TEMP "tearaway-updater-test-$([guid]::NewGuid())"
     Expand-Archive "dist\$name.zip" $test
     $exe = Join-Path $test "$name\tearaway.exe"
+    Copy-Item -LiteralPath 'build\cmake\clang64-release\bin\trg-updater.exe' -Destination (Split-Path -Parent $exe)
 
     # 3. The release JSON for the generated ZIP.
     $zip = Get-Item "dist\$name.zip"

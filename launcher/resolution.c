@@ -31,6 +31,13 @@ static int aligned_width(int height, const AlnAspectRatio *aspect) {
     return (int)((width + 4) / 8 * 8);
 }
 
+AlnResolution aln_tearaway_render_target(const AlnResolution *resolution, const AlnAspectRatio *aspect) {
+    AlnResolution target = *resolution;
+    target.width = aligned_width(target.height, aspect);
+    target.pro_memory = 0;
+    return target;
+}
+
 AlnResolution aln_render_target(const AlnResolution *resolution, const AlnAspectRatio *aspect) {
     AlnResolution target = *resolution;
     const long budget = 3840L * 2160;
@@ -95,10 +102,36 @@ typedef struct {
 
 _Static_assert(sizeof(AlnDisplayData) == 20, "guest display data layout");
 
-int aln_apply_display_data(unsigned char *image, uint64_t image_size, uint32_t offset,
-                           uint32_t widget_offset, const AlnResolution *target, char *error, size_t error_size) {
+typedef struct {
+    uint64_t name, capacity, alignment;
+    uint32_t flags, type, pool, reserved;
+} TearawayGraphicsBucket;
+
+_Static_assert(sizeof(TearawayGraphicsBucket) == 40, "guest graphics bucket layout");
+
+static uint64_t tearaway_graphics_growth(const AlnResolution *target) {
+    const uint64_t native_pixels = 1920u * 1080u;
+    const uint64_t pixels = (uint64_t)target->width * target->height;
+    if (target->height <= 1080 || pixels <= native_pixels) return 0;
+    // At the stamp, the extra render targets consumed about 170 bytes per additional pixel.
+    // Grow in 64 MiB steps and keep the enclosing 2855 MiB graphics allocation below 4 GiB.
+    const uint64_t bytes_per_pixel = 170;
+    const uint64_t step = 64u << 20, limit = 1024u << 20;
+    const uint64_t extra_pixels = pixels - native_pixels;
+    if (extra_pixels >= limit / bytes_per_pixel) return limit;
+    return (extra_pixels * bytes_per_pixel + step - 1) / step * step;
+}
+
+int aln_apply_display_data(unsigned char *image, uint64_t image_size, const TearawayDisplaySites *sites,
+                           const AlnResolution *target, uint64_t *extra_bytes, char *error, size_t error_size) {
     static const AlnDisplayData retail = {1920, 1080, 1920.0f, 1080.0f, 1920.0f / 1080.0f};
     static const float retail_widget_widths[] = {15.0f, 30.0f};
+    // GFX_GARLIC descriptor in the unrelocated EU and US 1.04 images.
+    static const TearawayGraphicsBucket retail_graphics = {0x79cbfa, 0x96400000, 0x1000, 0x10, 2, 1, 0};
+    const uint32_t offset = sites->dimensions, widget_offset = sites->widget_widths;
+    const uint32_t bucket_offset = sites->graphics_bucket;
+    const uint64_t growth = tearaway_graphics_growth(target);
+    *extra_bytes = 0;
     if ((uint64_t)offset + sizeof(retail) > image_size)
         return fail(error, error_size, "display data outside the image", offset);
     if (memcmp(image + offset, &retail, sizeof(retail)))
@@ -107,6 +140,12 @@ int aln_apply_display_data(unsigned char *image, uint64_t image_size, uint32_t o
         return fail(error, error_size, "paper widget widths outside the image", widget_offset);
     if (memcmp(image + widget_offset, retail_widget_widths, sizeof(retail_widget_widths)))
         return fail(error, error_size, "unexpected paper widget widths", widget_offset);
+    if (growth) {
+        if ((uint64_t)bucket_offset + sizeof(retail_graphics) > image_size)
+            return fail(error, error_size, "graphics bucket outside the image", bucket_offset);
+        if (memcmp(image + bucket_offset, &retail_graphics, sizeof(retail_graphics)))
+            return fail(error, error_size, "unexpected graphics bucket", bucket_offset);
+    }
 
     const AlnDisplayData display = {(uint32_t)target->width, (uint32_t)target->height,
                                     (float)target->width, (float)target->height,
@@ -118,5 +157,10 @@ int aln_apply_display_data(unsigned char *image, uint64_t image_size, uint32_t o
     const float widget_widths[] = {retail_widget_widths[0] * widget_scale, retail_widget_widths[1] * widget_scale};
     memcpy(image + offset, &display, sizeof(display));
     memcpy(image + widget_offset, widget_widths, sizeof(widget_widths));
+    if (growth) {
+        const uint64_t capacity = retail_graphics.capacity + growth;
+        memcpy(image + bucket_offset + offsetof(TearawayGraphicsBucket, capacity), &capacity, sizeof(capacity));
+        *extra_bytes = growth;
+    }
     return 1;
 }

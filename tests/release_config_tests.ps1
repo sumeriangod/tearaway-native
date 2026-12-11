@@ -20,9 +20,9 @@ function New-FakeBuild([string]$Directory, [string]$Configuration, [string]$Flag
     [IO.File]::WriteAllText((Join-Path $Directory 'build.ninja'),
         "rule cc`n  command = cmd /c echo -c $Flags > `$out`n" +
         "rule link`n  command = cmd /c echo $linkFlags > `$out`n" +
-        "build obj.o: cc src.c`nbuild bin\alienation: link obj.o`nbuild alienation: phony bin\alienation`n")
+        "build obj.o: cc src.c`nbuild bin\tearaway: link obj.o`nbuild tearaway: phony bin\tearaway`n")
     if ($Run) {
-        & ninja -C $Directory alienation | Out-Null
+        & ninja -C $Directory tearaway | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "could not prepare the fake build in $Directory" }
     }
 }
@@ -144,7 +144,7 @@ try {
     Check ((Get-BuildConfigDirectory 'Release') -ne (Get-BuildConfigDirectory 'RelWithDebInfo')) 'Release and development builds share a directory'
     $releaseFlags = '-O2 -g -DNDEBUG -fdebug-prefix-map=/src=/aln/src -fstack-protector-strong'
     New-FakeBuild (Join-Path $temp 'release') 'Release' $releaseFlags $true
-    $release = @(Get-ReleaseBuildProblems (Join-Path $temp 'release') 'alienation')
+    $release = @(Get-ReleaseBuildProblems (Join-Path $temp 'release') 'tearaway')
     Check ($release.Count -eq 0) ("the Release gate refused a Release build: " + ($release -join '; '))
 
     $variants = [ordered]@{
@@ -157,12 +157,12 @@ try {
     }
     foreach ($name in $variants.Keys) {
         New-FakeBuild (Join-Path $temp $name) 'Release' $variants[$name][0] $true
-        $found = @(Get-ReleaseBuildProblems (Join-Path $temp $name) 'alienation')
+        $found = @(Get-ReleaseBuildProblems (Join-Path $temp $name) 'tearaway')
         Check (($found -join ' ') -match $variants[$name][1]) "the Release gate accepted $($variants[$name][2])"
     }
 
     New-FakeBuild (Join-Path $temp 'dev') 'RelWithDebInfo' '-O2 -g -DNDEBUG' $false
-    $dev = @(Get-ReleaseBuildProblems (Join-Path $temp 'dev') 'alienation')
+    $dev = @(Get-ReleaseBuildProblems (Join-Path $temp 'dev') 'tearaway')
     Check ($dev.Count -gt 0) 'the Release gate accepted RelWithDebInfo'
     Check (($dev -join ' ') -match 'Release|RelWithDebInfo') 'the Release gate did not name the wrong configuration'
 
@@ -171,7 +171,7 @@ try {
 
     New-FakeBuild (Join-Path $temp 'stale') 'Release' $releaseFlags $true
     (Get-Item -LiteralPath (Join-Path $temp 'stale\src.c')).LastWriteTime = (Get-Date).AddMinutes(1)
-    $stale = @(Get-ReleaseBuildProblems (Join-Path $temp 'stale') 'alienation')
+    $stale = @(Get-ReleaseBuildProblems (Join-Path $temp 'stale') 'tearaway')
     Check ($stale.Count -gt 0) 'the Release gate accepted pending work'
 
     $updaterDir = Join-Path $temp 'updater-o3'
@@ -184,11 +184,12 @@ try {
         "rule cc`n  command = cmd /c echo -c $releaseFlags > `$out`n" +
         "rule cc_bad`n  command = cmd /c echo -c -O3 -g -DNDEBUG -fdebug-prefix-map=/src=/aln/src -fstack-protector-strong > `$out`n" +
         "rule link`n  command = cmd /c echo $releaseFlags --no-insert-timestamp > `$out`n" +
-        "build obj.o: cc src.c`nbuild bin\alienation: link obj.o`nbuild alienation: phony bin\alienation`n" +
+        "build obj.o: cc src.c`nbuild bin\tearaway: link obj.o`nbuild tearaway: phony bin\tearaway`n" +
         "build upd.o: cc_bad updater.c`nbuild bin\trg-updater: link upd.o`nbuild trg-updater: phony bin\trg-updater`n")
-    & ninja -C $updaterDir alienation trg-updater | Out-Null
-    $updaterFound = @(Get-ReleaseBuildProblems $updaterDir 'alienation')
-    Check (($updaterFound -join ' ') -match 'optimization level') 'the Release gate accepted trg-updater compiled with -O3'
+    & ninja -C $updaterDir tearaway | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'could not build the game fixture' }
+    $updaterFound = @(Get-ReleaseBuildProblems $updaterDir 'tearaway')
+    Check ($updaterFound.Count -eq 0) ('the Release gate requires the unpackaged updater: ' + ($updaterFound -join '; '))
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }

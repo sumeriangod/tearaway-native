@@ -146,6 +146,20 @@ void TestRepeatCadence() {
     CHECK(Pacing::RepeatCadenceHz(0, 1000.0) == static_cast<unsigned>(Pacing::kUnlimitedCadenceHz));
 }
 
+void TestExperimentalGameplayRate() {
+    for (const int mode : {30, 60, 90, 120, 144, 0}) {
+        Pacing::FlipFilter filter{120};
+        int shown = 0;
+        for (std::uint64_t tick = 0; tick < 120; ++tick) shown += filter.Presents(mode, tick);
+        CHECK(shown == (mode == 0 ? 120 : std::min(mode, 120)));
+    }
+    Pacing::FlipFilter slow{120};
+    for (std::uint64_t tick = 0; tick < 120; tick += 4) CHECK(slow.Presents(30, tick));
+    CHECK(slow.Presents(30, 0) && !slow.Presents(30, 1));
+    CHECK(Pacing::RepeatCadenceHz(120, 143.98, 120) == 0);
+    CHECK(Pacing::RepeatCadenceHz(144, 143.98, 120) == 144);
+}
+
 using std::chrono::nanoseconds;
 
 constexpr int kSettings[] = {30, 60, 90, 120, 144, 165, 240, 0};
@@ -739,7 +753,7 @@ void TestWiring() {
     CHECK(InOrder(driver, "if (!presenter->CanRepeatFrames()) {", "return 0u;"));
     CHECK(Contains(driver, "unsigned RepeatCadence(int frame_rate, double display_hz) {"));
     CHECK(InOrder(driver, "if (!presenter->CanRepeatFrames()) {",
-                  "return AlnFramePacing::RepeatCadenceHz(frame_rate, display_hz);"));
+                  "return AlnFramePacing::RepeatCadenceHz(frame_rate, display_hz, EmulatorSettings.GetVblankFrequency());"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.h"),
                    "bool CanRepeatFrames() const override { return true; }"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_opengl/gl_presenter.h"),
@@ -749,7 +763,8 @@ void TestWiring() {
     CHECK(InOrder(driver, "flip_status.count++;", "port->SignalVoLabel();"));
 
     const std::string emulator = ReadSource("gpu/shim/core/emulator_settings.h");
-    CHECK(Contains(emulator, "u32 GetVblankFrequency() { return 60; }"));
+    CHECK(Contains(emulator, "vblank_hz = 60") && Contains(emulator, "vblank_hz = hz == 120 ? 120 : 60"));
+    CHECK(Contains(driver, "flip_filter{EmulatorSettings.GetVblankFrequency()}"));
     const std::string loader = ReadSource("src/loader.c");
     CHECK(!Contains(loader, "AlnFramePacing") && !Contains(loader, "\"frame_rate\""));
 
@@ -1983,6 +1998,7 @@ int main() {
     TestOriginalRateAddsNothing();
     TestThirtyShowsEverySecondFlip();
     TestRepeatCadence();
+    TestExperimentalGameplayRate();
     TestRepeatPlan();
     TestCadenceAtEverySettingAndDisplay();
     TestNinetyAndUnevenRatios();

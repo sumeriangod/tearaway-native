@@ -18,9 +18,7 @@ struct WindowSize {
     bool operator==(const WindowSize&) const = default;
 };
 
-// In pixels; the game's video output is 1920 x 1080.
 inline constexpr int kWindowHeights[] = {720, 900, 1080, 1440, 2160};
-inline constexpr WindowSize kGamePictureSize{1920, 1080};
 
 WindowSize WindowSizeOf(int height, const AlnAspectRatio& aspect);
 
@@ -38,7 +36,6 @@ const char* PageName(PageId page);
 // "Native — 1920 × 1080".
 std::string ResolutionLabel(const AlnResolution& resolution);
 
-// "1920 × 1080", with a note on the game's own picture size.
 std::string WindowSizeLabel(WindowSize size);
 
 // "Display 2 (primary)   2560 × 1440   Name". Monitor settings are 1-based.

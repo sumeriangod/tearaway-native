@@ -53,12 +53,7 @@ std::string ResolutionLabel(const AlnResolution& resolution) {
 }
 
 std::string WindowSizeLabel(WindowSize size) {
-    std::string label = Dimensions(size.width, size.height);
-    if (size == kGamePictureSize) {
-        label += "   ";
-        label += Tr("(the game's own size)");
-    }
-    return label;
+    return Dimensions(size.width, size.height);
 }
 
 std::string MonitorLabel(int monitor, const std::vector<Display>& displays) {

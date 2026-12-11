@@ -36,6 +36,7 @@
 #include "log_line.h"
 #include "startup_phase.h"
 #include "stepper_diag.h"
+#include "tearaway_frame_clock.h"
 #include "aln_overlay.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
@@ -146,7 +147,7 @@ int FlipStallProbe(int64_t queue, char* line, size_t size) {
 }
 } // namespace
 
-VideoOutDriver::VideoOutDriver(u32 width, u32 height) {
+VideoOutDriver::VideoOutDriver(u32 width, u32 height) : flip_filter{EmulatorSettings.GetVblankFrequency()} {
     main_port.resolution.full_width = width;
     main_port.resolution.full_height = height;
     main_port.resolution.pane_width = width;
@@ -770,7 +771,7 @@ unsigned RepeatCadence(int frame_rate, double display_hz) {
     if (!presenter->CanRepeatFrames()) {
         return 0u;
     }
-    return AlnFramePacing::RepeatCadenceHz(frame_rate, display_hz);
+    return AlnFramePacing::RepeatCadenceHz(frame_rate, display_hz, EmulatorSettings.GetVblankFrequency());
 }
 
 // Counters the performance monitor reads once a guest frame: relaxed loads of what the minute lines already count.
@@ -842,7 +843,7 @@ AlnPerf::Metrics PerfMetrics() {
 // while the game runs. ALN_FRAME_STATS replaces the frame rate line and resets the counters it reads.
 class FrameRateSummary {
 public:
-    explicit FrameRateSummary(std::chrono::steady_clock::time_point now) : clock_{now} {
+    explicit FrameRateSummary(std::chrono::steady_clock::time_point now) : clock_{now}, next_timing_{now + timing_interval} {
         Restart(now);
         AlnVisualDiag::recorder.SetLog([](const char* line) { aln_log_line(stdout, line); });
         AlnPerf::monitor.SetSink([](const std::string& line) { aln_log_line(stdout, line.c_str()); });
@@ -872,6 +873,11 @@ public:
         }
         AlnVisualDiag::TickTimeline(now, TimelineWaits());
         auto& final_summary = AlnFrameReport::WindowCloseSummary();
+        if (now >= next_timing_ || final_summary.Pending()) {
+            char timing[384];
+            if (tearaway_timing_report(AlnStats::SteadyNs(), false, timing, sizeof(timing))) aln_log_line(stdout, timing);
+            next_timing_ = now + timing_interval;
+        }
         const auto report = AlnFrameReport::ReportDue(clock_, now, final_summary.Pending());
         if (report == AlnFrameReport::Report::None) {
             return;
@@ -950,6 +956,8 @@ private:
     }
 
     AlnFrameReport::SummaryClock clock_;
+    static constexpr std::chrono::seconds timing_interval{10};
+    std::chrono::steady_clock::time_point next_timing_;
     AlnWriteThroughStats::Reporter write_through_report_;
     AlnVisualDiag::Reporter visual_report_;
     AlnFrameReport::Counters counters_{};

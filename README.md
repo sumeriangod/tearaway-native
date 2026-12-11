@@ -6,6 +6,17 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded 1.04.
 
+## What's new in v0.2.0
+
+- **Internal resolution.** Choose 1080p, 1440p or native 4K (3840×2160) in 16:9. The game and HUD use the selected resolution. Higher presets also reserve more graphics memory for render targets, including in experimental 21:9. New profiles start at 1080p and 60 FPS.
+- **Up to 120 FPS (Highly Experimental).** The new gameplay target uses elapsed time for physics and animated textures. Atoi and Iota now keep their original 1.20-second animation loop on the messenger stamps at both 60 and 120 FPS. We recommend 60 FPS for a playthrough.
+- **Fewer first-visit shader stalls.** The first launch with an empty cache now prepares 30 additional shader variants and 28 additional Vulkan pipelines encountered on the route to the Monoliths campfire. The USA 1.04 copy now gets the same preparation as the EU copy. In a native 4K/60 test on an RTX 3080 Ti, the longest frame when opening the journal dropped from 905 ms to 329 ms.
+- **Timing diagnostics.** Press **F3** when movement or an animation looks too fast or too slow. The exported report includes the mark and recent frame timings. Repeated identical video and GPU queue messages are logged once until their values change. [Reporting a timing issue](#troubleshooting)
+
+The native 4K checks cover the messenger stamps and the Monoliths campfire on an RTX 3080 Ti. At the EU campfire, 30-second samples averaged 60.0 FPS at rest and 59.7 FPS with the Guiding Light. The latter included an 84 ms frame. Performance later in the campaign still needs testing.
+
+[Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+
 ## Play it
 
 You need Windows 10 version 1903 or later, an x64 CPU with AVX and LZCNT, and a Vulkan 1.3 graphics driver.
@@ -41,7 +52,9 @@ Under **Controls → Controller prompts**, choose **Auto**, **Xbox**, or **PlayS
 ## Graphics and display
 
 - **16:9** is the default. **21:9 Ultrawide** is experimental.
-- **Presentation rate** controls how often frames reach the display. Higher presentation rates repeat frames up to the monitor's refresh rate while the game keeps its timing.
+- **Graphics → Render resolution** sets the base resolution for the game and HUD on the next launch. In 16:9, choose **1080p** (default), **1440p**, or **4K (2160p)**. In experimental 21:9, these render at 2520×1080, 3360×1440, and 5040×2160. The launcher shows the selected dimensions. **Window size** sets the size of the window independently.
+- **Gameplay → Gameplay frame rate** defaults to **60 FPS (Original)**, the recommended setting. **Up to 120 FPS (Highly Experimental)** takes effect after a restart. Performance varies with the scene, render resolution and GPU. Animation timing at 120 FPS has been checked in the opening scenes.
+- **Presentation rate** controls how often frames reach the display. For up to 120 distinct frames per second, select **120 FPS** or higher here as well and use a display running at 120 Hz or higher. Presentation rates above the gameplay rate can repeat frames.
 - **Render scale** reduces the resolution of the 3D scene and keeps the HUD at the game's output resolution. Changes to scale and anisotropic filtering apply after a restart.
 - **SMAA** filters the finished image to smooth jagged edges.
 
@@ -67,10 +80,11 @@ In `tearaway.ini`, `upscaler` uses `fsr3` for FSR 3.1 and `dlss`, `dlss_balanced
 - If setup cannot identify your copy, check the region and version against the table above and select the complete PKG or extracted folder.
 - If startup reports that Vulkan 1.3 is unavailable, check your graphics driver and the card selected under **Display → Graphics card**.
 - **About → Export diagnostics** saves a local text report with session details and filtered personal data.
+- If an animation or movement looks too fast or too slow, keep **About → Detailed logging** on. Press **F3** when you see it, then press it again to stop Visual Diagnostics. After quitting the game, choose **About → Export diagnostics** and attach `TearawayNative-diagnostics.txt` to your report with the chapter and what was moving. The report keeps the four most recent marks, their preceding timing samples and the last two minutes of samples.
 
 ## How it works
 
-The launcher prepares a boot image from the installed game files. On the first run with an empty shader cache, the renderer prepares known shaders and pipelines for the active GPU using shader code from the installed copy. Other variants compile when first encountered. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
+The launcher prepares a boot image from the installed game files. On the first run with an empty shader cache, the renderer prepares known shaders and pipelines for the active GPU using shader code from your EU or USA 1.04 copy. This includes effects used in the Monoliths and the journal. The renderer reuses existing caches and compiles missing variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
 
 ## Building
 

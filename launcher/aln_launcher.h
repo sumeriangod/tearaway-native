@@ -63,8 +63,7 @@ const char *aln_begin_savedata_session(const char *user_dir);
 int aln_logs_directory(const char *logs_dir, const char *log_file, char *out, size_t size);
 
 /* Index into aln_resolutions (aln_resolution.h) of the render_resolution in the settings file, among the resolutions the
- * build image_dir was built from: 0 (native) when the file or the value is missing or the build has no verified render
- * resolution sites. */
+ * build image_dir was built from supports. Defaults to native. */
 int aln_render_resolution(const char *settings_file, const char *image_dir);
 
 /* Index into aln_aspect_ratios of the supported aspect_ratio in the settings file. Defaults to 16:9. */
@@ -80,6 +79,7 @@ int aln_game_language(const char *settings_file, const char *title_id);
 const char *aln_game_language_locale(int ps4_language);
 /* ALN_GAMEPLAY_FPS_ORIGINAL or ALN_GAMEPLAY_FPS_ENHANCED (launcher/aln_frame_rate.h); Original by default. */
 int aln_gameplay_frame_rate(const char *settings_file);
+int aln_tearaway_gameplay_rate(const char *settings_file);
 /* Asian Menu Buttons: 1 when Circle confirms in the menus. */
 int aln_asian_menu_buttons(const char *settings_file);
 
@@ -99,6 +99,8 @@ typedef struct AlnRunSettings {
     int render_width, render_height;
     const char *render_resolution; /* aln_resolutions key */
     const char *aspect_ratio;      /* aln_aspect_ratios name */
+    unsigned tearaway_active_hz;  /* 0 outside Tearaway gameplay */
+    int tearaway_timing_ready;
 } AlnRunSettings;
 
 /* Prints the startup state support needs as "Settings:" lines: port version, platform, game build and the display and
@@ -128,8 +130,7 @@ typedef struct {
     const char *label;
     const AlnResolutionSite *resolution_sites;
     size_t resolution_site_count;
-    uint32_t display_data_offset;
-    uint32_t paper_widget_widths_offset;
+    const TearawayDisplaySites *tearaway_display;
     int scene_scale;
     const AlnFrameRatePatch *frame_rate;
     const char *title_id;

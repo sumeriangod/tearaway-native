@@ -22,7 +22,7 @@ param(
 
 $root = $script:RepoRoot
 . (Join-Path $root 'tests\support\test_temp_dir.ps1')
-$RootFiles = @('tearaway.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt')
+$RootFiles = @('tearaway.exe', 'README.txt', 'LICENSE.txt')
 $DlssBridge = 'tearaway_dlss.dll'
 $DlssLicenses = @('licenses\Tearaway-DLSS-Bridge\LICENSE.txt', 'licenses\NVIDIA-DLSS-SDK\LICENSE.txt')
 # RecompLauncher reads its manifest next to tearaway.exe: the only JSON file a release may hold, the repository's copy.
@@ -35,7 +35,7 @@ $RequiredLicenseFolders = @('VulkanMemoryAllocator', 'vulkan-headers', 'boost', 
 $ForbiddenNames = @('game', 'user', 'user_data', 'user_data.migrating', 'logs', 'cache', 'build', 'prepared', 'extracted', 'image',
     'trophy', 'sce_sys', 'sce_module', 'online-instances', 'eboot.bin', 'param.sfo', 'alienation.ini', 'tearaway.ini', 'boot.bin', 'content.bin',
     'image.json', 'imports.json', 'symbols')
-$ForbiddenWindowsNames = @('saves', 'settings', 'profiles', 'achievements')
+$ForbiddenWindowsNames = @('saves', 'settings', 'profiles', 'achievements', 'trg-updater.exe')
 $ForbiddenPatterns = @('*.pkg', '*.pdb', '*.debug', '*.log', '*.dmp', '*.ini', '*.bin', '*.self', '*.sprx', '*.prx',
     '*.elf', '*.cpk', '*.sfo', '*.json', '*.spv', '*.pipeline_cache', '*.obj', '*.o', '*.a', '*.lib', '*.tmp', '*.bak',
     '*.sav', '*.py', '*.ps1', '*.c', '*.cpp', '*.h', '*.pyc', '*.orig', '*.rej', '*.rdc', '*~',
@@ -45,8 +45,6 @@ $ForbiddenPatterns = @('*.pkg', '*.pdb', '*.debug', '*.log', '*.dmp', '*.ini', '
 $LicenseTextPatterns = @('*.lib', '*.a', '*.o', '*.c', '*.h')
 # File signatures of PS4 packages, SELF/ELF executables and CRI archives.
 $ForbiddenMagic = @{ '7F434E54' = 'PS4 package'; '4F153D1D' = 'PS4 SELF'; '7F454C46' = 'ELF executable'; '43504B20' = 'CPK archive' }
-# The update helper runs from a temporary folder, so it may import nothing but Windows itself.
-$HelperSystemDlls = @('kernel32.dll', 'shell32.dll', 'user32.dll', 'advapi32.dll', 'ntdll.dll', 'shlwapi.dll', 'ole32.dll', 'bcrypt.dll')
 # Shapes of values that must never ship; matched, never printed.
 $SecretPatterns = @('ADMIN_TOKEN', 'CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN', 'ghp_[A-Za-z0-9]{30,}', 'github_pat_[A-Za-z0-9_]{30,}',
     'gho_[A-Za-z0-9]{30,}', '-----BEGIN [A-Z ]*PRIVATE KEY-----', 'AKIA[0-9A-Z]{16}', 'xox[baprs]-[A-Za-z0-9-]{10,}') |
@@ -74,43 +72,24 @@ if (-not $SkipBinaryChecks) {
     $dllDirs = @((Join-Path (Get-FFmpegPrefix) 'bin'), $tc.Bin)
 }
 
-# The DLLs a release folder may hold: what the executables load from it.
+# The release can carry the DLLs tearaway.exe loads from its folder.
 function Get-ShippedDlls([string]$Base) {
-    $dlls = [ordered]@{}
-    if ($SkipBinaryChecks) { return $dlls }
-    foreach ($exe in @('tearaway.exe', 'trg-updater.exe')) {
-        $path = Join-Path $Base $exe
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
-        $closure = Get-DllClosure $path $Base $objdump
-        foreach ($dllName in $closure.Keys) { if (-not $dlls.Contains($dllName)) { $dlls[$dllName] = $closure[$dllName] } }
-    }
-    return $dlls
+    $exe = Join-Path $Base 'tearaway.exe'
+    if ($SkipBinaryChecks -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { return [ordered]@{} }
+    return (Get-DllClosure $exe $Base $objdump)
 }
 
-function Test-BinaryContent([string]$Base, $Problems) {
+function Test-BinaryContent([string]$Base, $Dlls, $Problems) {
     $exe = Join-Path $Base 'tearaway.exe'
-    $updaterExe = Join-Path $Base 'trg-updater.exe'
     $bridge = Join-Path $Base $DlssBridge
-    $dlls = Get-ShippedDlls $Base
-    foreach ($binary in @($exe, $updaterExe)) {
-        if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { continue }
-        foreach ($name in (Get-DllClosure $binary $dllDirs $objdump).Keys) {
-            if (-not $dlls.Contains($name)) { $Problems.Add("missing DLL: $name, needed by $(Split-Path $binary -Leaf)") }
-        }
-    }
     if (Test-Path -LiteralPath $exe -PathType Leaf) {
+        foreach ($name in (Get-DllClosure $exe $dllDirs $objdump).Keys) {
+            if (-not $Dlls.Contains($name)) { $Problems.Add("missing DLL: $name, needed by tearaway.exe") }
+        }
         # High-entropy ASLR stays off for the game: the PS4 address range it reserves must stay free.
         foreach ($problem in Get-PeProtectionProblems $exe -RequireAsInvoker) { $Problems.Add($problem) }
         # The game ships without a debug link, debug sections, symbols or data after its sections (docs/RELEASE_SECURITY.md).
         foreach ($problem in Get-PeDebugMetadataProblems $exe) { $Problems.Add($problem) }
-    }
-    if (Test-Path -LiteralPath $updaterExe -PathType Leaf) {
-        foreach ($problem in Get-PeProtectionProblems $updaterExe -RequireHighEntropy) { $Problems.Add($problem) }
-        foreach ($import in Get-Imports $updaterExe $objdump) {
-            if ($import.ToLowerInvariant() -notin $HelperSystemDlls -and $import -notmatch '^api-ms-win-') {
-                $Problems.Add("trg-updater.exe imports $import, which is not part of Windows")
-            }
-        }
     }
     if (Test-Path -LiteralPath $bridge -PathType Leaf) {
         $pe = & $objdump -p $bridge | Out-String
@@ -141,7 +120,7 @@ function Test-ReleaseFolder([string]$Dir) {
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { throw "Not a folder: $Dir" }
     $base = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\')
     $dlls = Get-ShippedDlls $base
-    if (-not $SkipBinaryChecks) { Test-BinaryContent $base $problems }
+    if (-not $SkipBinaryChecks) { Test-BinaryContent $base $dlls $problems }
     foreach ($item in Get-ChildItem -LiteralPath $base -Recurse -Force) {
         $relative = $item.FullName.Substring($base.Length + 1)
         $parts = $relative -split '\\'

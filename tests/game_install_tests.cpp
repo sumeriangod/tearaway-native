@@ -94,7 +94,15 @@ void TestProfile() {
     const GameBuild& kr100 = Build("CUSA04430-1.00");
     CHECK(TearawayBuilds().size() == 2 && &TearawayBuilds().front() == &tearaway &&
           &TearawayBuilds().back() == &tearaway_us);
-    CHECK(RestrictedToNativeResolution(&tearaway) && tearaway.display_data_offset != 0);
+    CHECK(tearaway.tearaway_display != nullptr);
+    for (const auto& resolution : aln_resolutions) {
+        const std::string_view key = resolution.key;
+        const bool offered = key == "native" || key == "1440p" || key == "4K";
+        CHECK((RenderResolutionName(&tearaway, resolution) != nullptr) == offered);
+        CHECK((RenderResolutionName(&tearaway_us, resolution) != nullptr) == offered);
+        CHECK(RenderResolutionName(&eu106, resolution) && RenderResolutionName(&eu100, resolution) &&
+              RenderResolutionName(&kr100, resolution));
+    }
     CHECK(SupportsAspectRatio(&tearaway, aln_aspect_ratios[aln_aspect_index("16:9")]));
     CHECK(SupportsAspectRatio(&tearaway, aln_aspect_ratios[aln_aspect_index("21:9")]));
     CHECK(!SupportsAspectRatio(&tearaway, aln_aspect_ratios[aln_aspect_index("32:9")]));
@@ -104,8 +112,7 @@ void TestProfile() {
     const std::string extracted_update = PackageSfo(tearaway_us.title_id, tearaway_us.content_id, "gp", "01.04", "01.00");
     CHECK(CheckSfoIdentity(extracted_update, TearawayBuilds()).build == &tearaway_us);
     CHECK(CheckPackageIdentity(extracted_update, TearawayBuilds()).state != GameFileState::kValid);
-    CHECK(tearaway_us.display_data_offset == tearaway.display_data_offset &&
-          tearaway_us.paper_widget_widths_offset == tearaway.paper_widget_widths_offset &&
+    CHECK(tearaway_us.tearaway_display == tearaway.tearaway_display &&
           SupportsAspectRatio(&tearaway_us, aln_aspect_ratios[aln_aspect_index("21:9")]));
     const std::string upstream = PackageSfo(kEurope, kEuropeContent, "gd", "01.00", "01.00");
     CHECK(CheckPackageIdentity(upstream, TearawayBuilds()).state != GameFileState::kValid);
@@ -124,9 +131,7 @@ void TestProfile() {
     CHECK(eu106.resolution_sites.size() == 4 && eu106.frame_rate != nullptr);
     CHECK(eu106.frame_rate->offset != eu100.frame_rate->offset);
     CHECK(eu106.resolution_sites[2].offset != eu100.resolution_sites[2].offset);
-    CHECK(!RestrictedToNativeResolution(&eu106));
-    CHECK(!RestrictedToNativeResolution(&eu100) && eu100.frame_rate != nullptr);
-    CHECK(!RestrictedToNativeResolution(&kr100) && kr100.frame_rate != nullptr);
+    CHECK(eu100.frame_rate != nullptr && kr100.frame_rate != nullptr);
     CHECK(SupportedBuildsText() == "CUSA00562 1.04 \xC2\xB7 EUR and CUSA01607 1.04 \xC2\xB7 USA");
     CHECK(BuildDisplayName(kr100) == "CUSA04430 1.00 \xC2\xB7 ASIA/KR");
     CHECK(SupportedBuildsText().find("CUSA04181") == std::string::npos);

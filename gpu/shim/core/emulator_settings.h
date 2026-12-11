@@ -24,7 +24,8 @@ public:
         }
     }
     u32 GetReadbacksMode() { return GpuReadbacksMode::Relaxed; }
-    u32 GetVblankFrequency() { return 60; }
+    u32 GetVblankFrequency() const { return vblank_hz; }
+    void SetVblankFrequency(u32 hz) { vblank_hz = hz == 120 ? 120 : 60; }
     u32 GetFrameLimit() { return 0; }
     // tw: on for Tearaway. Reads the SRT walker cannot flatten (Phi offsets: ~90k in 4 minutes) and ADDR64 buffer
     // loads (skinning matrices) need the BDA page table; without it they read flatbuf dword 0.
@@ -49,6 +50,7 @@ public:
     bool IsVkValidationSyncEnabled() { static const bool value = Flag("ALN_VK_VALIDATION_SYNC"); return value; }
 
 private:
+    u32 vblank_hz = 60;
     u32 internal_width = 1920, internal_height = 1080;
 };
 #define EmulatorSettings (*EmulatorSettingsImpl::GetInstance())

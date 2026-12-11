@@ -2,6 +2,7 @@
 
 #include <string_view>
 
+#include "../gpu/shim/aln_graphics.h"
 #include "localization/ui_text.h"
 
 namespace aln {
@@ -15,9 +16,8 @@ constexpr const char* kTearawayDataFiles[] = {
     "assets.psarc", "assets.2.psarc", "cache.psarc", "cache.1.psarc", "cache.2.psarc", "cache.1.2.psarc",
     "custom.psarc", "sce_module/libSceFace.prx", "sce_module/libSceHand.prx",
 };
-// Both 1.04 executables map these display and paper widget constants at the same addresses.
-constexpr uint32_t kTearawayDisplayData = 0x924eb8;
-constexpr uint32_t kTearawayWidgetWidths = 0x7c8e58;
+// Both 1.04 images share the display data, paper widget widths and GFX_GARLIC allocator record.
+constexpr TearawayDisplaySites kTearawayDisplay = {0x924eb8, 0x7c8e58, 0x908b48};
 constexpr PackageLayer kUpdate106Layers[] = {{"01.00", "01.00", false}, {"01.06", "01.00", true}};
 
 constexpr const char* kEuropeDataFiles[] = {
@@ -75,8 +75,7 @@ constexpr GameBuild kGameBuilds[] = {
         {},
         nullptr,
         {},
-        kTearawayDisplayData,
-        kTearawayWidgetWidths,
+        &kTearawayDisplay,
         true, // The 4x MSAA world target and single-sample HUD were verified on this build.
     },
     {
@@ -92,8 +91,7 @@ constexpr GameBuild kGameBuilds[] = {
         {},
         nullptr,
         {},
-        kTearawayDisplayData,
-        kTearawayWidgetWidths,
+        &kTearawayDisplay,
         true,
     },
     {
@@ -191,14 +189,21 @@ const GameBuild* BaseBuildOf(const GameBuild& build, std::span<const GameBuild> 
     return nullptr;
 }
 
-bool RestrictedToNativeResolution(const GameBuild* build) {
-    return build && build->resolution_sites.empty();
+const char* RenderResolutionName(const GameBuild* build, const AlnResolution& resolution) {
+    if (!build || build->tearaway_display) {
+        for (const auto& preset : AlnGraphics::TearawayRenderResolutions) {
+            if (preset.value == resolution.key) return preset.label.data();
+        }
+        return nullptr;
+    }
+    return !build->resolution_sites.empty() || resolution.key == AlnGraphics::NativeResolutionKey
+               ? resolution.name : nullptr;
 }
 
 bool SupportsAspectRatio(const GameBuild* build, const AlnAspectRatio& aspect) {
     const std::string_view key = aspect.key;
-    return !RestrictedToNativeResolution(build) || key == "16:9" ||
-           (build->display_data_offset && key == "21:9");
+    if (!build || build->tearaway_display) return key == "16:9" || key == "21:9";
+    return !build->resolution_sites.empty() || key == "16:9";
 }
 
 std::string SupportedBuildsText() {

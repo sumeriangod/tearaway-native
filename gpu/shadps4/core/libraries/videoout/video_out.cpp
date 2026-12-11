@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
+#include <optional>
 #include "common/assert.h"
+#include "aln_toggles.h"
+#include "tearaway_frame_clock.h"
 #include "common/elf_info.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
@@ -159,9 +163,11 @@ s32 PS4_SYSV_ABI sceVideoOutSubmitFlip(s32 handle, s32 bufferIndex, s32 flipMode
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
-    if (flipMode != 1) {
+    static thread_local std::optional<s32> last_flip_mode;
+    if (flipMode != 1 && last_flip_mode != flipMode) {
         LOG_WARNING(Lib_VideoOut, "flipmode = {}", flipMode);
     }
+    last_flip_mode = flipMode;
 
     if (bufferIndex < -1 || bufferIndex > 15) {
         LOG_ERROR(Lib_VideoOut, "Invalid bufferIndex = {}", bufferIndex);
@@ -180,6 +186,7 @@ s32 PS4_SYSV_ABI sceVideoOutSubmitFlip(s32 handle, s32 bufferIndex, s32 flipMode
         LOG_ERROR(Lib_VideoOut, "Flip queue is full");
         return ORBIS_VIDEO_OUT_ERROR_FLIP_QUEUE_FULL;
     }
+    if (bufferIndex != -1) tearaway_timing_flip(AlnStats::SteadyNs());
 
     return ORBIS_OK;
 }
@@ -460,7 +467,12 @@ s32 PS4_SYSV_ABI sceVideoOutSubmitChangeBufferAttribute(s32 handle, s32 attribut
 }
 
 s32 PS4_SYSV_ABI sceVideoOutSetWindowModeMargins(s32 handle, s32 top, s32 bottom) {
-    LOG_ERROR(Lib_VideoOut, "(STUBBED) called top = {}, bottom = {}", top, bottom);
+    static thread_local std::optional<std::array<s32, 3>> last_margins;
+    const std::array margins{handle, top, bottom};
+    if (last_margins != margins) {
+        LOG_ERROR(Lib_VideoOut, "(STUBBED) called top = {}, bottom = {}", top, bottom);
+        last_margins = margins;
+    }
     return ORBIS_OK;
 }
 

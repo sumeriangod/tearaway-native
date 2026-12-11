@@ -242,7 +242,8 @@ def check_programs(manifest):
     check('game' not in manifest, 'the deprecated top-level game field is used')
     check(manifest['start']['program'] == PROGRAMS and manifest['prepare']['program'] == PROGRAMS,
           'start and prepare must run the release programs')
-    check('$stage' in read('tools/package.ps1') and "(Join-Path $stage 'tearaway.exe')" in read('tools/package.ps1'),
+    package = read('tools/package.ps1')
+    check("$stageLoader = Join-Path $stage 'tearaway.exe'" in package and '--strip-all $loader $stageLoader' in package,
           'tools/package.ps1 does not stage tearaway.exe at the release root')
     check('config.restart_executable = install_dir / "tearaway.exe";' in read('launcher/update_config.cpp'),
           'the Windows program is not tearaway.exe')
@@ -282,6 +283,8 @@ def check_inputs(manifest):
 INI_VALUES = {
     'display_mode': {'windowed', 'borderless'},
     'vsync': {'0', '1'},
+    'render_resolution': {'native', '1440p', '4K'},
+    'tearaway_gameplay_rate': {'60', '120'},
     'frame_rate': {'30', '60', '90', '120', '144', '165', '240', '0'},
 }
 PRIVATE_KEYS = re.compile(r'^(online_|show_in_lobby|show_ping|cheat|launcher_|graphics_card|allow_overlay|show_launcher|'
@@ -290,7 +293,8 @@ PRIVATE_KEYS = re.compile(r'^(online_|show_in_lobby|show_ping|cheat|launcher_|gr
 
 def check_settings(manifest):
     settings = manifest['settings']
-    check([s['id'] for s in settings] == ['display_mode', 'vsync', 'frame_rate'], 'settings available in Tearaway')
+    check([s['id'] for s in settings] == ['display_mode', 'vsync', 'render_resolution', 'tearaway_gameplay_rate', 'frame_rate'],
+          'settings available in Tearaway')
     check(manifest['config'] == [{'id': 'main', 'format': 'ini', 'file': [{'path': '{data}/user/tearaway.ini'}]}],
           'one tearaway.ini in the data folder, never reset at start (no always, ensure or new)')
     for setting in settings:
@@ -303,6 +307,18 @@ def check_settings(manifest):
         check(offered == INI_VALUES[key], f'{key}: offers {sorted(offered)}, the game takes {sorted(INI_VALUES[key])}')
         check(list(setting.get('defaults', {})) == [key] and setting['defaults'][key] in offered, f'{key}: default')
     check_frame_rate(next(s for s in settings if s['id'] == 'frame_rate'))
+    gameplay = next(s for s in settings if s['id'] == 'tearaway_gameplay_rate')
+    clock = read('src/aln_frame_rate_choice.h')
+    check(gameplay['defaults'] == {'tearaway_gameplay_rate': '60'} and
+          f'"{gameplay["help"]}"' in clock and f'"{gameplay["label"]}"' in clock, 'gameplay rate defaults and help')
+    rates = read('gpu/shim/aln_graphics.h').split('TearawayGameplayRates[] = {', 1)[1].split('};', 1)[0]
+    check([(c['set']['tearaway_gameplay_rate'], c['label']) for c in gameplay['choices']] ==
+          re.findall(r'\{"(\d+)", "([^"]+)"\}', rates), 'gameplay rate choices match the menus')
+    resolution = next(s for s in settings if s['id'] == 'render_resolution')
+    presets = read('gpu/shim/aln_graphics.h').split('TearawayRenderResolutions[] = {', 1)[1].split('};', 1)[0]
+    check([(c['set']['render_resolution'], c['label']) for c in resolution['choices']] ==
+          re.findall(r'\{"([^"]+)", "([^"]+)"\}', presets), 'render resolution choices match the menus')
+    check(resolution['defaults'] == {'render_resolution': 'native'}, 'default render resolution is 1080p')
 
 
 def check_frame_rate(setting):
@@ -338,7 +354,7 @@ def check_requirements(manifest):
     check(system['windows'] == {'version': '10.0.18362', 'graphics': {'vulkan': '1.3'}}, 'Windows 10 1903, Vulkan 1.3')
     check('NTDDI_VERSION=0x0A000007' in read('CMakeLists.txt'), 'the Windows build no longer targets 1903')
     readme = read('README.md')
-    check(all(term in readme for term in ('Windows 10 (1903)', 'Vulkan 1.3', 'AVX', 'LZCNT')), 'README requirements')
+    check(all(term in readme for term in ('Windows 10 version 1903', 'Vulkan 1.3', 'AVX', 'LZCNT')), 'README requirements')
 
 
 # --- Packaging -------------------------------------------------------------------------------------------------------

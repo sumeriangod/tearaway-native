@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(tearaway_unfolded VERSION 0.1.0 LANGUAGES C CXX)
+project(tearaway_unfolded VERSION 0.2.0 LANGUAGES C CXX)
 set(ALN_PORT_VERSION "${PROJECT_VERSION}")
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -137,6 +137,7 @@ set(ALN_RUNTIME_SOURCES
     src/skip_intro.c
     src/ultrawide_camera.c
     src/stepper_diag.c
+    src/tearaway_frame_clock.c
     src/tearaway_pad_prompts.c
     src/video_side_fill.c)
 # The built-in system fonts are assembled into runtime_font.c (.incbin): rebuild it when a font changes.
@@ -251,8 +252,9 @@ target_compile_definitions(aln-image-format-tests PRIVATE ALN_SOURCE_DIR="${CMAK
 target_compile_options(aln-image-format-tests PRIVATE -Wall -Wextra -Werror)
 
 # Focused tests of the render resolution and frame rate patches (tools/test.ps1); not part of the default build.
-add_executable(aln-resolution-patch-tests EXCLUDE_FROM_ALL tests/resolution_patch_tests.c launcher/resolution.c launcher/frame_rate.c)
-target_include_directories(aln-resolution-patch-tests PRIVATE launcher)
+add_executable(aln-resolution-patch-tests EXCLUDE_FROM_ALL tests/resolution_patch_tests.c launcher/resolution.c launcher/frame_rate.c
+    src/tearaway_frame_clock.c src/guest_hook.c)
+target_include_directories(aln-resolution-patch-tests PRIVATE launcher src)
 target_compile_options(aln-resolution-patch-tests PRIVATE -Wall -Wextra -Werror)
 
 # The real Options and Select Campaign code of each prepared build, run before and after the Exit Game patch

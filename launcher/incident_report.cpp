@@ -564,6 +564,9 @@ constexpr std::string_view kRunTotals = "Performance incidents this run: ";
 constexpr std::string_view kSoFar = "Performance incidents so far: ";
 constexpr std::string_view kOngoing = "PERFORMANCE STALL ONGOING ";
 constexpr std::string_view kAggregated = "PERFORMANCE INCIDENTS AGGREGATED ";
+constexpr std::string_view kTimingConfig = "Tearaway timing config: ";
+constexpr std::string_view kTimingWindow = "Tearaway timing: ";
+constexpr std::string_view kTimingMark = "Tearaway timing mark: ";
 constexpr size_t kMostIncidentBlocks = 300;
 constexpr size_t kMostSideLines = 60;
 
@@ -590,6 +593,21 @@ class DiagnosticsReader {
 public:
     void Line(std::string_view line) {
         std::string_view rest;
+        if (const auto config = WithoutPrefix(line, kTimingConfig); !config.empty()) {
+            timing_config_ = config.substr(0, 384);
+            return;
+        }
+        if (const auto sample = WithoutPrefix(line, kTimingWindow); !sample.empty()) {
+            if (timing_windows_.size() == 12) timing_windows_.erase(timing_windows_.begin());
+            timing_windows_.emplace_back(sample.substr(0, 384));
+            return;
+        }
+        if (const auto mark = WithoutPrefix(line, kTimingMark); !mark.empty()) {
+            if (timing_marks_.size() == 4) timing_marks_.erase(timing_marks_.begin());
+            const std::string before = timing_windows_.empty() ? "" : timing_windows_.back() + "\n";
+            timing_marks_.push_back(before + std::string(mark.substr(0, 384)));
+            return;
+        }
         if (AlnVisualTimeline::TypeOf(line, rest) != AlnVisualTimeline::LineType::None) {
             if (!AlnVisualTimeline::ParseLine(model_, line)) ++model_.unknown_lines;
             return;
@@ -689,13 +707,20 @@ private:
     }
 
     std::string Performance() const {
-        if (blocks_.empty() && one_line_.empty() && side_.empty() && totals_.empty() && aggregated_.empty()) return {};
+        std::string timing;
+        if (!timing_config_.empty()) timing += timing_config_ + "\n";
+        for (const auto& mark : timing_marks_) timing += mark + "\n";
+        for (const auto& sample : timing_windows_) {
+            if (timing.find(sample + "\n") == std::string::npos) timing += sample + "\n";
+        }
+        if (blocks_.empty() && one_line_.empty() && side_.empty() && totals_.empty() && aggregated_.empty() && timing.empty())
+            return {};
         // A run that ended without its totals line (a crash) still has the last periodic one.
         std::vector<std::string> totals = totals_;
         if (totals.empty() && !so_far_.empty()) totals.push_back(so_far_);
         const std::string head = std::string(kPerformanceReportBegin) + "\n";
         const std::string end = std::string(kPerformanceReportEnd) + "\n";
-        size_t used = head.size() + end.size() + 200;
+        size_t used = head.size() + end.size() + timing.size() + 200;
         for (const std::string& t : totals) used += t.size() + 1;
         for (const std::string& g : aggregated_) used += g.size() + 1;
         // Whole blocks by importance: the first and the last incident, then severe and long ones.
@@ -754,7 +779,7 @@ private:
                " as their first line, " + std::to_string(unlisted) + " not listed; " +
                std::to_string(side_unlisted + one_line_dropped_ + side_dropped_) +
                " older one-line records (stutters, transitions, later incidents) left out\n";
-        return out + body + side + end;
+        return out + timing + body + side + end;
     }
 
     AlnVisualTimeline::Model model_;
@@ -763,6 +788,8 @@ private:
     std::vector<IncidentBlock> blocks_;
     std::vector<std::string> one_line_, side_, totals_, aggregated_;
     std::string so_far_;
+    std::string timing_config_;
+    std::vector<std::string> timing_windows_, timing_marks_;
     uint64_t order_ = 0, one_line_dropped_ = 0, side_dropped_ = 0, aggregated_dropped_ = 0;
 };
 
@@ -800,7 +827,9 @@ std::string WithoutSummarizedLines(std::string_view text, bool timeline, bool pe
             drop = drop || in_incident || !WithoutPrefix(line, kIncidentOneLine).empty() ||
                    !WithoutPrefix(line, kStutters).empty() || !WithoutPrefix(line, kTransition).empty() ||
                    !WithoutPrefix(line, kRunTotals).empty() || !WithoutPrefix(line, kSoFar).empty() ||
-                   !WithoutPrefix(line, kOngoing).empty() || !WithoutPrefix(line, kAggregated).empty();
+                   !WithoutPrefix(line, kOngoing).empty() || !WithoutPrefix(line, kAggregated).empty() ||
+                   !WithoutPrefix(line, kTimingConfig).empty() || !WithoutPrefix(line, kTimingWindow).empty() ||
+                   !WithoutPrefix(line, kTimingMark).empty();
             if (in_incident && !WithoutPrefix(line, kIncidentEnd).empty()) in_incident = false;
         }
         if (!drop) out += line;

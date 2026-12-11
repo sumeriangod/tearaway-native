@@ -46,8 +46,7 @@ struct GameBuild {
     std::span<const AlnResolutionSite> resolution_sites; // empty until verified in this build's executable
     const AlnFrameRatePatch* frame_rate;                 // the verified engine_set_fps binding
     std::span<const PackageAlias> package_aliases = {};
-    uint32_t display_data_offset = 0; // verified integer and floating-point display dimensions and aspect
-    uint32_t paper_widget_widths_offset = 0;
+    const TearawayDisplaySites* tearaway_display = nullptr;
     bool scene_scale = false;
 };
 
@@ -73,8 +72,8 @@ inline bool IsUpdateBuild(const GameBuild& build) {
 // The build whose base package a build's update is laid over, or nullptr when the build has no update.
 const GameBuild* BaseBuildOf(const GameBuild& build, std::span<const GameBuild> builds = SupportedBuilds());
 
-// The Render resolution presets require verified resolution sites.
-bool RestrictedToNativeResolution(const GameBuild* build);
+// The preset's label for this build, or nullptr if unavailable.
+const char* RenderResolutionName(const GameBuild* build, const AlnResolution& resolution);
 
 bool SupportsAspectRatio(const GameBuild* build, const AlnAspectRatio& aspect);
 

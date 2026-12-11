@@ -30,6 +30,7 @@
 #include "text_fix.h"
 #include "controller_prompts.h"
 #include "tearaway_pad_prompts.h"
+#include "tearaway_frame_clock.h"
 #include "ultrawide_camera.h"
 #include "ultrawide_layout.h"
 #include "ultrawide_screen.h"
@@ -692,10 +693,9 @@ int main(int argc, char **argv) {
     printf("ALN: game build %s\n",known_build ? game_build.label : "not a supported build");
     render_resolution=&aln_resolutions[aln_render_resolution(settings_file,paths.image_dir)];
     aspect_ratio=&aln_aspect_ratios[aln_aspect_ratio(settings_file,paths.image_dir)];
-    render_target=aln_render_target(render_resolution,aspect_ratio);
-    const uint32_t display_data_offset=known_build ? game_build.display_data_offset : 0;
-    /* Tearaway's 1080-line ultrawide targets work with the retail memory configuration. */
-    if (display_data_offset) render_target.pro_memory=0;
+    const TearawayDisplaySites *tearaway_display=known_build ? game_build.tearaway_display : NULL;
+    render_target=tearaway_display ? aln_tearaway_render_target(render_resolution,aspect_ratio)
+                                  : aln_render_target(render_resolution,aspect_ratio);
     runtime_aln_set_neo_mode(render_target.pro_memory);
     if (known_build)
         runtime_memory_set_direct_extra(
@@ -863,22 +863,34 @@ int main(int argc, char **argv) {
                                    aln_ultrawide_active(render_target.width, render_target.height);
     const size_t ultrawide_camera_bytes = ultrawide_menu_fov ? ultrawide_camera_stub_bytes() : 0;
     const size_t pad_prompt_bytes=tearaway_build ? tearaway_pad_prompts_stub_bytes() : 0;
+    const size_t clock_bytes=tearaway_build && !cpu_only && aln_tearaway_gameplay_rate(settings_file)==120
+                           ? tearaway_frame_clock_stub_bytes() : 0;
     const size_t all_hook_bytes = skip_intro_bytes + exit_game_bytes + status_bytes + stepper_bytes + cheat_bytes +
-        ultrawide_camera_bytes + pad_prompt_bytes;
+        ultrawide_camera_bytes + clock_bytes + pad_prompt_bytes;
     const size_t hook_bytes = all_hook_bytes ? round_page(all_hook_bytes) : 0;
     /* The hook stubs follow the image, within a jump of it. */
     image = allocate(round_page(size) + hook_bytes);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
-    if (display_data_offset && aspect_ratio!=&aln_aspect_ratios[0]) {
+    uint8_t *clock_stub=clock_bytes ? image+round_page(size)+all_hook_bytes-pad_prompt_bytes-clock_bytes : NULL;
+    const int clock_supported=tearaway_build && tearaway_frame_clock_setup(image,size,entry,clock_stub,clock_bytes);
+    const unsigned guest_vblank_hz=clock_supported && clock_bytes ? 120 : 60;
+    const int timing_ready=clock_supported && !cpu_only && tearaway_timing_start(image,size,entry,guest_vblank_hz);
+    if (clock_bytes) puts(clock_supported ? "Tearaway: experimental 120 FPS with measured frame time"
+                                          : "Tearaway: unrecognized game clock, using the original 60 Hz");
+    if (tearaway_display && (render_resolution!=&aln_resolutions[0] || aspect_ratio!=&aln_aspect_ratios[0])) {
         char error[320];
-        if (aln_apply_display_data(image,size,display_data_offset,game_build.paper_widget_widths_offset,
-                                   &render_target,error,sizeof(error))) {
+        uint64_t extra_bytes;
+        if (aln_apply_display_data(image,size,tearaway_display,&render_target,&extra_bytes,error,sizeof(error))) {
+            runtime_memory_set_direct_extra(extra_bytes);
             printf("Patch: Tearaway display data set to %dx%d\n",render_target.width,render_target.height);
+            if (extra_bytes) printf("Patch: Tearaway graphics memory +%" PRIu64 " MiB\n",extra_bytes >> 20);
         } else {
-            printf("Patch: %s. Using 16:9 for this launch.\n",error);
+            printf("Patch: %s. Using 1920x1080 (16:9) for this launch.\n",error);
+            tearaway_display=NULL;
+            render_resolution=&aln_resolutions[0];
             aspect_ratio=&aln_aspect_ratios[0];
-            render_target=aln_resolutions[0];
+            render_target=*render_resolution;
             aln_crash_context_set_display(render_target.width,render_target.height,render_resolution->key,aspect_ratio->key);
         }
     }
@@ -909,10 +921,11 @@ int main(int argc, char **argv) {
         if (known_build && game_build.frame_rate) features|=ALN_GPU_FEATURE_GAMEPLAY_FRAME_RATE;
         if (can_skip_intro) features|=ALN_GPU_FEATURE_SKIP_INTRO;
         if (known_build && game_build.scene_scale) features|=ALN_GPU_FEATURE_SCENE_SCALE;
-        if (known_build && game_build.display_data_offset) features|=ALN_GPU_FEATURE_TEARAWAY_ULTRAWIDE;
+        if (tearaway_display) features|=ALN_GPU_FEATURE_TEARAWAY_DISPLAY;
+        if (clock_supported) features|=ALN_GPU_FEATURE_TEARAWAY_FRAME_CLOCK;
         AlnGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features,
                           render_target.width,render_target.height,known_build ? game_build.version : "",app0,
-                          aspect_ratio->key};
+                          aspect_ratio->key,render_resolution->key,guest_vblank_hz};
         aln_startup_phase("graphics initialization");
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (alngpu_init(&gpu)) fail("GPU initialization failed");
@@ -981,7 +994,7 @@ int main(int argc, char **argv) {
         runtime_log_flush();
         _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
-    if (!display_data_offset && (render_resolution!=&aln_resolutions[0] || aspect_ratio!=&aln_aspect_ratios[0])) {
+    if (!tearaway_display && (render_resolution!=&aln_resolutions[0] || aspect_ratio!=&aln_aspect_ratios[0])) {
         char error[320];
         if (!known_build) fail_running("render resolution and aspect ratio need a supported game build");
         if (!game_build.resolution_site_count)
@@ -1051,7 +1064,8 @@ int main(int argc, char **argv) {
     printf("Display: render resolution %dx%d (%s), aspect ratio %s\n",render_target.width,render_target.height,
            render_resolution->key,aspect_ratio->name);
     const AlnRunSettings run_settings={known_build ? game_build.label : NULL,render_target.width,render_target.height,
-                                       render_resolution->key,aspect_ratio->name};
+                                       render_resolution->key,aspect_ratio->name,
+                                       tearaway_build && !cpu_only ? guest_vblank_hz : 0, timing_ready};
     if (pad_prompt_bytes)
         tearaway_pad_prompts_install(image,size,entry,image+round_page(size)+all_hook_bytes-pad_prompt_bytes,
                                      pad_prompt_bytes,aln_tearaway_pad_prompts_style(settings_file));

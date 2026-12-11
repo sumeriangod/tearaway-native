@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    const char *key;  /* render_resolution in alienation.ini */
+    const char *key;  /* render_resolution in the settings file */
     const char *name; /* launcher label */
     int width, height;
     int pro_memory;   /* above the 1080p pixel count: the game would need its PS4 Pro memory path */
@@ -37,6 +37,9 @@ int aln_aspect_index(const char *key);
 /* The width is aligned to the 8-pixel tile; a target above the 4K pixel count keeps its ratio and loses height. */
 AlnResolution aln_render_target(const AlnResolution *resolution, const AlnAspectRatio *aspect);
 
+/* Tearaway's verified display data uses the preset height and the retail memory configuration. */
+AlnResolution aln_tearaway_render_target(const AlnResolution *resolution, const AlnAspectRatio *aspect);
+
 /* One `mov reg, imm32` in the game that holds a render width or height, verified for one executable. */
 typedef struct {
     uint32_t offset; /* image offset of the opcode */
@@ -59,9 +62,13 @@ uint64_t aln_budget_growth(const AlnResolutionSite *sites, size_t count, const A
 int aln_apply_resolution(unsigned char *image, uint64_t image_size, const AlnResolutionSite *sites, size_t count,
                          const AlnResolution *resolution, char *error, size_t error_size);
 
-/* Sets Tearaway's display size and keeps the paper widgets within the original vertical field. */
-int aln_apply_display_data(unsigned char *image, uint64_t image_size, uint32_t offset,
-                           uint32_t widget_offset, const AlnResolution *target, char *error, size_t error_size);
+typedef struct {
+    uint32_t dimensions, widget_widths, graphics_bucket;
+} TearawayDisplaySites;
+
+/* Checks every affected site before writing. extra_bytes is the corresponding direct-memory pool growth. */
+int aln_apply_display_data(unsigned char *image, uint64_t image_size, const TearawayDisplaySites *sites,
+                           const AlnResolution *target, uint64_t *extra_bytes, char *error, size_t error_size);
 
 #ifdef __cplusplus
 }

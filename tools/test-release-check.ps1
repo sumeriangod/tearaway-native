@@ -11,7 +11,7 @@ $Root = Split-Path $PSScriptRoot -Parent
 $PowerShell = (Get-Process -Id $PID).Path
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
-$RootLeaves = 'tearaway.exe', 'trg-updater.exe', 'tearaway_dlss.dll', 'README.txt', 'LICENSE.txt'
+$RootLeaves = 'tearaway.exe', 'tearaway_dlss.dll', 'README.txt', 'LICENSE.txt'
 $RecompManifest = Join-Path $Root 'recomplauncher.json'
 $AssetLeaves = 'header-art.png', 'sponsor-heart.png'
 $LicenseLeaves = 'THIRD-PARTY-LICENSES.txt', 'MSYS2-PACKAGES.txt', 'NotoSansTC\LICENSE-NotoSansTC.txt',
@@ -74,7 +74,7 @@ $Cases = [ordered]@{
     'license dll'           = @{ Path = 'licenses\foo\x.dll' }
     'license pdb'           = @{ Path = 'licenses\foo\x.pdb' }
     'missing exe'           = @{ Path = 'tearaway.exe'; Delete = $true }
-    'missing updater'       = @{ Path = 'trg-updater.exe'; Delete = $true }
+    'bundled updater'       = @{ Path = 'trg-updater.exe' }
     'missing readme'        = @{ Path = 'README.txt'; Delete = $true }
     'missing license'       = @{ Path = 'LICENSE.txt'; Delete = $true }
     'without recomp manifest' = @{ Path = 'recomplauncher.json'; Delete = $true }
@@ -97,17 +97,17 @@ $Cases = [ordered]@{
     'missing vulkan headers licence' = @{ Path = 'licenses\vulkan-headers\LICENSE'; Delete = $true }
     'missing compiler-rt licence' = @{ Path = 'licenses\compiler-rt\LICENSE'; Delete = $true }
     'ps4 package magic'     = @{ Path = 'tearaway.exe'; Bytes = [byte[]](0x7F, 0x43, 0x4E, 0x54, 0, 0) }
-    'ps4 self magic'        = @{ Path = 'trg-updater.exe'; Bytes = [byte[]](0x4F, 0x15, 0x3D, 0x1D, 0, 0) }
+    'ps4 self magic'        = @{ Path = 'tearaway.exe'; Bytes = [byte[]](0x4F, 0x15, 0x3D, 0x1D, 0, 0) }
     'elf magic'             = @{ Path = 'README.txt'; Bytes = [byte[]](0x7F, 0x45, 0x4C, 0x46, 0, 0) }
     'cpk magic'             = @{ Path = 'README.txt'; Bytes = [byte[]](0x43, 0x50, 0x4B, 0x20, 0, 0) }
     'debug marker'          = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes('[DEBUG_SAULO][ONLINE] x') }
     'debug marker 16'       = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::Unicode.GetBytes('DEBUG_SAULO') }
     'visual studio path'    = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes('x:/VisualStudio/repos/y/a.cpp') }
     'user profile path'     = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes('x ' + 'C:' + '\Users\someone\source\a.cpp') }
-    'user path 16'          = @{ Path = 'trg-updater.exe'; Bytes = [Text.Encoding]::Unicode.GetBytes('x D:\Users\someone\a.cpp') }
+    'user path 16'          = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::Unicode.GetBytes('x D:\Users\someone\a.cpp') }
     'msys path'             = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes('C:/msys64/clang64/include') }
     'repository path'       = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes("path $Root x") }
-    'repository path 16'    = @{ Path = 'trg-updater.exe'; Bytes = [Text.Encoding]::Unicode.GetBytes("path $Root x") }
+    'repository path 16'    = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::Unicode.GetBytes("path $Root x") }
     'build tree path'       = @{ Path = 'tearaway.exe'; Bytes = [Text.Encoding]::ASCII.GetBytes('build\cmake\clang64') }
     'github token'          = @{ Path = 'README.txt'; Bytes = [Text.Encoding]::ASCII.GetBytes('ghp_' + ('a' * 36)) }
     'github fine token'     = @{ Path = 'README.txt'; Bytes = [Text.Encoding]::ASCII.GetBytes('github_pat_' + ('b' * 40)) }

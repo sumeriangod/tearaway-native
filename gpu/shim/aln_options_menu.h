@@ -117,10 +117,7 @@ inline constexpr char kRestartNote[] = "Some changes apply after a restart.";
 // Live: the game reads it every frame. Restart: saved now, read once at the start.
 enum class Apply { Live, Restart };
 
-struct Choice {
-    std::string_view value;
-    std::string_view label;
-};
+using AlnGraphics::Choice;
 
 inline constexpr Choice kOffOn[] = {{"0", "Off"}, {"1", "On"}};
 inline constexpr Choice kHiddenShown[] = {{"0", "Hidden"}, {"1", "Shown"}};
@@ -183,6 +180,7 @@ enum class Id {
     AntiAliasing,
     TextureFiltering,
     GpuPerformance,
+    TearawayGameplayRate,
     FrameRate,
     FrameRateInTitle,
     ResolutionInTitle,
@@ -208,11 +206,10 @@ inline constexpr Setting kSettings[] = {
      "On synchronizes with the display. Off uses a lower latency mode when the display supports it.", Apply::Live, kOffOn},
     {Id::AspectRatio, Page::Display, "aspect_ratio", "Aspect Ratio",
      "The shape the game renders in. The saved window width follows it.", Apply::Restart,
-     kAspectRatios, AlnSettings::RenderResolution | AlnSettings::TearawayUltrawide},
+     kAspectRatios, AlnSettings::RenderResolution | AlnSettings::TearawayDisplay},
     {Id::RenderResolution, Page::Graphics, "render_resolution", "Render resolution",
-     "The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. "
-     "1440p and above need a powerful graphics card.",
-     Apply::Restart, kRenderResolutions, AlnSettings::RenderResolution},
+     AlnGraphics::RenderResolutionHelp,
+     Apply::Restart, kRenderResolutions, AlnSettings::RenderResolution | AlnSettings::TearawayDisplay},
     {Id::RenderScale, Page::Graphics, "render_scale", "Render scale",
      "Reduces the 3D resolution while keeping the HUD at the game's output size.",
      Apply::Restart, kRenderScales, AlnSettings::SceneScale},
@@ -234,6 +231,8 @@ inline constexpr Setting kSettings[] = {
     {Id::GpuPerformance, Page::Graphics, "gpu_write_through", "GPU Performance (Experimental)",
      "May reduce slowdowns during gameplay. Disable it if you notice issues.",
      Apply::Restart, kOffOn, AlnSettings::VulkanPresentation},
+    {Id::TearawayGameplayRate, Page::Gameplay, aln::frame_rate::kTearawayRateKey, aln::frame_rate::kTearawayRateLabel,
+     aln::frame_rate::kTearawayRateHelp, Apply::Restart, AlnGraphics::TearawayGameplayRates, AlnSettings::TearawayFrameClock},
     // Presentation applies live; the gameplay rate it also saves waits for the next start (Options::Choose).
     {Id::FrameRate, Page::Gameplay, "frame_rate", "Frame rate", aln::frame_rate::kHelp, Apply::Live, kFrameRates},
     {Id::FrameRateInTitle, Page::Gameplay, "show_fps_title", "Frame rate in title",
@@ -253,9 +252,10 @@ constexpr const Setting& SettingOf(Id id) {
 }
 
 inline Setting SettingOf(Id id, const AlnSettings::Values& values) {
-    if (id == Id::AspectRatio && !(values.features.load() & AlnSettings::RenderResolution)) {
+    if ((id == Id::AspectRatio || id == Id::RenderResolution) && !(values.features.load() & AlnSettings::RenderResolution)) {
         Setting setting = SettingOf(id);
-        setting.choices = kTearawayAspects;
+        setting.choices = id == Id::AspectRatio ? std::span<const Choice>(kTearawayAspects)
+                                                : std::span<const Choice>(AlnGraphics::TearawayRenderResolutions);
         return setting;
     }
 #ifdef _WIN32
@@ -317,6 +317,7 @@ inline std::string Current(const AlnSettings::Values& v, Id id) {
     case Id::AntiAliasing: return flag(v.smaa);
     case Id::TextureFiltering: return std::to_string(v.anisotropy.load());
     case Id::GpuPerformance: return flag(v.gpu_write_through);
+    case Id::TearawayGameplayRate: return std::to_string(v.tearaway_gameplay_rate);
     case Id::FrameRate: {
         if (!(v.features.load() & AlnSettings::GameplayFrameRate)) return std::to_string(v.frame_rate.load());
         // A pair no choice stores shows as its own description and is kept until a choice is made.
@@ -374,6 +375,7 @@ inline void ApplyLive(AlnSettings::Values& v, Id id, std::string_view value) {
     case Id::RenderScale:
     case Id::TextureFiltering:
     case Id::GpuPerformance:
+    case Id::TearawayGameplayRate:
     case Id::SkipIntro: break;
     }
 }

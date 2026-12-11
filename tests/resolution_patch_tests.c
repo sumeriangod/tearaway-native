@@ -1,7 +1,10 @@
 #include "aln_frame_rate.h"
 #include "aln_resolution.h"
+#include "tearaway_frame_clock.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -37,6 +40,11 @@ static void render_target(void) {
     CHECK(ultrawide.width == 3360 && ultrawide.height == 1440 && ultrawide.pro_memory);
     AlnResolution quad = aln_render_target(&aln_resolutions[aln_resolution_index("1440p")], &aln_aspect_ratios[0]);
     CHECK(quad.width == 2560 && quad.height == 1440);
+    const AlnResolution *four_k = &aln_resolutions[aln_resolution_index("4K")];
+    const AlnResolution tearaway_4k = aln_tearaway_render_target(four_k, &aln_aspect_ratios[0]);
+    CHECK(tearaway_4k.width == 3840 && tearaway_4k.height == 2160 && !tearaway_4k.pro_memory);
+    const AlnResolution tearaway_wide = aln_tearaway_render_target(four_k, wide);
+    CHECK(tearaway_wide.width == 5040 && tearaway_wide.height == 2160 && !tearaway_wide.pro_memory);
     const AlnAspectRatio *super = &aln_aspect_ratios[aln_aspect_index("32:9")];
     AlnResolution capped = aln_render_target(&aln_resolutions[aln_resolution_index("4K")], super);
     CHECK((long)capped.width * capped.height <= 3840L * 2160 && capped.width % 8 == 0);
@@ -65,34 +73,58 @@ static void resolution_patch(void) {
 }
 
 static void display_data_patch(void) {
+    const TearawayDisplaySites display = {4, 32, 48};
     const uint32_t retail[] = {1920, 1080, 0x44f00000, 0x44870000, 0x3fe38e39};
     const uint32_t wide[] = {2520, 1080, 0x451d8000, 0x44870000, 0x40155555};
     const float retail_widgets[] = {15.0f, 30.0f};
     const float wide_widgets[] = {19.6875f, 39.375f};
-    const AlnResolution target = aln_render_target(&aln_resolutions[0], &aln_aspect_ratios[aln_aspect_index("21:9")]);
-    unsigned char image[48], before[48];
+    const uint32_t retail_bucket[] = {0x79cbfa, 0, 0x96400000, 0, 0x1000, 0, 0x10, 2, 1, 0};
+    const AlnAspectRatio *wide_aspect = &aln_aspect_ratios[aln_aspect_index("21:9")];
+    const AlnResolution target = aln_tearaway_render_target(&aln_resolutions[0], wide_aspect);
+    const AlnResolution *four_k = &aln_resolutions[aln_resolution_index("4K")];
+    const AlnResolution wide_4k = aln_tearaway_render_target(four_k, wide_aspect);
+    unsigned char image[96], original[96], before[96];
     char error[160];
+    uint64_t extra = 1, capacity;
     memset(image, 0x90, sizeof(image));
     memcpy(image + 4, retail, sizeof(retail));
     memcpy(image + 32, retail_widgets, sizeof(retail_widgets));
-    memcpy(before, image, sizeof(before));
-    CHECK(!aln_apply_display_data(image, 23, 4, 32, &target, error, sizeof(error)));
-    CHECK(!memcmp(image, before, sizeof(image)));
-    CHECK(!aln_apply_display_data(image, 39, 4, 32, &target, error, sizeof(error)));
-    CHECK(!memcmp(image, before, sizeof(image)));
-    CHECK(aln_apply_display_data(image, sizeof(image), 4, 32, &target, error, sizeof(error)));
+    memcpy(image + 48, retail_bucket, sizeof(retail_bucket));
+    memcpy(original, image, sizeof(image));
+    const size_t truncated[] = {23, 39, 87};
+    for (size_t i = 0; i < sizeof(truncated) / sizeof(*truncated); ++i) {
+        CHECK(!aln_apply_display_data(image, truncated[i], &display, &wide_4k, &extra, error, sizeof(error)));
+        CHECK(extra == 0 && !memcmp(image, original, sizeof(image)));
+    }
+    CHECK(aln_apply_display_data(image, sizeof(image), &display, &target, &extra, error, sizeof(error)));
+    CHECK(extra == 0 && !memcmp(image + 48, retail_bucket, sizeof(retail_bucket)));
     CHECK(!memcmp(image + 4, wide, sizeof(wide)) && image[3] == 0x90 && image[24] == 0x90);
     CHECK(!memcmp(image + 32, wide_widgets, sizeof(wide_widgets)) && image[31] == 0x90 && image[40] == 0x90);
-    memcpy(image, before, sizeof(image));
-    image[20] ^= 1;
-    memcpy(before, image, sizeof(before));
-    CHECK(!aln_apply_display_data(image, sizeof(image), 4, 32, &target, error, sizeof(error)));
-    CHECK(!memcmp(image, before, sizeof(image)));
-    memcpy(image + 4, retail, sizeof(retail));
-    image[32] ^= 1;
-    memcpy(before, image, sizeof(before));
-    CHECK(!aln_apply_display_data(image, sizeof(image), 4, 32, &target, error, sizeof(error)));
-    CHECK(!memcmp(image, before, sizeof(image)));
+
+    const uint32_t corrupt[] = {20, 32, 48, 56, 84};
+    for (size_t i = 0; i < sizeof(corrupt) / sizeof(*corrupt); ++i) {
+        memcpy(image, original, sizeof(image));
+        image[corrupt[i]] ^= 1;
+        memcpy(before, image, sizeof(image));
+        extra = 1;
+        CHECK(!aln_apply_display_data(image, sizeof(image), &display, &wide_4k, &extra, error, sizeof(error)));
+        CHECK(extra == 0 && !memcmp(image, before, sizeof(image)));
+    }
+
+    const AlnResolution *quad = &aln_resolutions[aln_resolution_index("1440p")];
+    memcpy(image, original, sizeof(image));
+    CHECK(aln_apply_display_data(image, sizeof(image), &display, quad, &extra, error, sizeof(error)));
+    CHECK(extra > 0 && extra < (1024u << 20) && !memcmp(image + 32, retail_widgets, sizeof(retail_widgets)));
+    memcpy(&capacity, image + 56, sizeof(capacity));
+    CHECK(capacity == UINT64_C(0x96400000) + extra);
+
+    memcpy(image, original, sizeof(image));
+    CHECK(aln_apply_display_data(image, sizeof(image), &display, &wide_4k, &extra, error, sizeof(error)));
+    memcpy(&capacity, image + 56, sizeof(capacity));
+    const uint32_t dimensions[] = {5040, 2160};
+    CHECK(!memcmp(image + 4, dimensions, sizeof(dimensions)) && !memcmp(image + 32, wide_widgets, sizeof(wide_widgets)));
+    CHECK(extra == (1024u << 20) && capacity == UINT64_C(0x96400000) + extra);
+    CHECK(!memcmp(image + 40, original + 40, 16) && !memcmp(image + 64, original + 64, sizeof(image) - 64));
 }
 
 static void heap_budget(void) {
@@ -178,6 +210,89 @@ static void gameplay_frame_rate(void) {
     CHECK(!aln_apply_gameplay_frame_rate(image, 10, &patch, ALN_GAMEPLAY_FPS_ORIGINAL, error, sizeof(error)));
 }
 
+static void timing_diagnostics(unsigned char *image, size_t size, size_t entry) {
+    const uint64_t second = 1000000000;
+    const unsigned char counter_site[] = {0x48,0x8d,0x05,0x28,0x37,0x65,0x00,0x48,0x8d,
+                                          0x0d,0x15,0xf1,0x33,0x00,0x31,0xd2,0xff,0x00};
+    char line[384];
+    CHECK(!tearaway_timing_start(image, size, entry, 60));
+    memcpy(image + 0x5e5d81, counter_site, sizeof(counter_site));
+    CHECK(tearaway_timing_start(image, size, entry, 60));
+    CHECK(!tearaway_timing_report(second, 1, line, sizeof(line)));
+    for (uint32_t i = 0; i <= 60; ++i) {
+        memcpy(image + 0xc394b0, &i, sizeof(i));
+        tearaway_timing_flip(second + second * i / 60);
+    }
+    tearaway_timing_flip(second);  /* Ignore a late timestamp without rewinding the next window. */
+    CHECK(tearaway_timing_report(2 * second, 1, line, sizeof(line)));
+    CHECK(strstr(line, "timing mark: t=1.00s") && strstr(line, "frames=60 fps=60.00"));
+    CHECK(tearaway_timing_report(2 * second, 0, line, sizeof(line)));
+    CHECK(strstr(line, "world_updates=60 idle_frames=0 physics_est=1.000x texture_clock=1.000x"));
+    for (uint32_t i = 1; i <= 60; ++i) tearaway_timing_flip(2 * second + second * i / 60);
+    CHECK(tearaway_timing_report(3 * second, 0, line, sizeof(line)));
+    CHECK(strstr(line, "world_updates=0 idle_frames=60 physics_est=0.000x"));
+    CHECK(!tearaway_timing_report(3 * second, 0, line, sizeof(line)));
+    CHECK(tearaway_timing_report(3 * second, 1, line, sizeof(line)) && strstr(line, "no new guest frames"));
+    memset(image + 0xc394b0, 0, sizeof(uint32_t));
+    tearaway_timing_flip(4 * second);
+    CHECK(tearaway_timing_report(4 * second, 0, line, sizeof(line)));
+    CHECK(strstr(line, "max_gap=1000.0ms world_updates=0") && strstr(line, "counter_resets=1"));
+    CHECK(tearaway_timing_start(image, size, entry, 120));
+    tearaway_timing_flip(second);
+    tearaway_timing_flip(second + second / 120);
+    CHECK(tearaway_timing_report(2 * second, 1, line, sizeof(line)));
+    CHECK(strstr(line, "last_flip_ago=0.992s target=120Hz") && strstr(line, "fallback=1"));
+    CHECK(!tearaway_timing_start(image, size, entry + 1, 120));
+    CHECK(!tearaway_timing_report(2 * second, 1, line, sizeof(line)));
+}
+
+static void tearaway_clock(void) {
+    double elapsed = 0;
+    CHECK(fabsf(tearaway_advance_frame_clock(&elapsed, 1000.f/120) - 1.f/120) < 1e-6f);
+    CHECK(fabsf(tearaway_advance_frame_clock(&elapsed, 1000.f/75) - 1.f/75) < 1e-6f);
+    CHECK(tearaway_advance_frame_clock(&elapsed, 0.1f) == 1.f/480 && tearaway_advance_frame_clock(&elapsed, 100) == 1.f/30);
+    const double before_stall = elapsed;
+    CHECK(tearaway_advance_frame_clock(&elapsed, 250) == 1.f/60 && tearaway_advance_frame_clock(&elapsed, NAN) == 1.f/60);
+    CHECK(tearaway_advance_frame_clock(&elapsed, 0) == 1.f/60 && tearaway_advance_frame_clock(&elapsed, -1) == 1.f/60);
+    CHECK(fabs(elapsed - before_stall - 4.0/60.0) < 1e-9);
+    elapsed = 0;
+    /* Both messenger GIFs have twenty 60 ms poses. Variable frame times must preserve their 1.2 s cycle. */
+    for (int i = 0; i < 72; ++i) {
+        tearaway_advance_frame_clock(&elapsed, 5);
+        tearaway_advance_frame_clock(&elapsed, 1000.f/60 - 5);
+    }
+    CHECK(fabs(elapsed - 1.2) < 1e-6);
+
+    const size_t size = 0xf4c050, entry = 0x628450, site = 0x242142, gif = 0x23f500;
+    const size_t stub_bytes = tearaway_frame_clock_stub_bytes();
+    const uint32_t clock[] = {60, 0x42700000, 0x3c888889};
+    const unsigned char instructions[] = {0xc5,0xfa,0x59,0x4d,0xd8, 0xc5,0xfa,0x11,0x4d,0xdc};
+    const unsigned char texture[] = {0xc4,0xe1,0xfb,0x2a,0xc0, 0xc5,0xfb,0x59,0xc2, 0xe8,0x1b,0x6d,0x51,0x00};
+    unsigned char *image = calloc(1, size + stub_bytes);
+    CHECK(image != NULL);
+    if (!image) return;
+    memcpy(image + 0x924ea4, clock, sizeof(clock));
+    memcpy(image + site - 5, instructions, sizeof(instructions));
+    memcpy(image + gif - 9, texture, sizeof(texture));
+    CHECK(tearaway_frame_clock_setup(image, size, entry, NULL, 0));
+    CHECK(!tearaway_frame_clock_setup(image, size, entry + 1, image + size, stub_bytes));
+    CHECK(!tearaway_frame_clock_setup(image, size, entry, image + size, 1));
+    image[site] ^= 1;
+    CHECK(!tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    image[site] ^= 1;
+    image[0x924eac] ^= 1;
+    CHECK(!tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    image[0x924eac] ^= 1;
+    image[gif] ^= 1;
+    CHECK(!tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    image[gif] ^= 1;
+    CHECK(!memcmp(image + site - 5, instructions, sizeof(instructions)) && image[size] == 0);
+    CHECK(tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    CHECK(image[site] == 0xe9 && image[gif] == 0xe9 && !memcmp(image + 0x924ea4, clock, sizeof(clock)));
+    timing_diagnostics(image, size, entry);
+    free(image);
+}
+
 int main(void) {
     render_target();
     resolution_patch();
@@ -185,6 +300,7 @@ int main(void) {
     heap_budget();
     frame_rate_patch();
     gameplay_frame_rate();
+    tearaway_clock();
     if (!failures) puts("resolution and frame rate patch tests passed");
     return failures ? 1 : 0;
 }

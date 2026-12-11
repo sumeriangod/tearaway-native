@@ -6,11 +6,18 @@ Tearaway Unfolded PS4 package (EU CUSA00562 1.04) or complete extracted folder
 (EU CUSA00562 1.04 or USA CUSA01607 1.04). Each version has its own save folder.
 Press Play when the launcher reports Ready to play.
 
+New profiles start at 1080p and 60 FPS. Under Graphics > Render resolution,
+choose 1080p, 1440p or 4K. Gameplay > Gameplay frame rate also offers up to
+120 FPS (Highly Experimental). Set Presentation rate to 120 FPS or higher
+and restart to try it. We recommend 60 FPS for a playthrough.
+
 In game, open the PC options with F1 or L3 + R3 (default) and choose
 Gameplay > Exit to Desktop to close the game.
 
 Use About > Save backups to back up or restore saves while the game is closed.
 About > Export diagnostics saves a local text report for troubleshooting.
+With detailed logging enabled, press F3 to mark an animation timing issue.
+Press F3 again to stop Visual Diagnostics and export the report after quitting.
 
 The Windows ZIP includes the prebuilt Tearaway DLSS bridge.
 Graphics > Install DLSS downloads and verifies nvngx_dlss.dll from NVIDIA.

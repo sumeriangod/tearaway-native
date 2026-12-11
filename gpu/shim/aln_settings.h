@@ -24,9 +24,10 @@ enum Feature : unsigned {
     SkipIntro = 1u << 2,
     VulkanPresentation = 1u << 3,
     SceneScale = 1u << 4,
-    TearawayUltrawide = 1u << 5,
+    TearawayDisplay = 1u << 5,
+    TearawayFrameClock = 1u << 6,
     AllFeatures = RenderResolution | GameplayFrameRate | SkipIntro | VulkanPresentation | SceneScale |
-                  TearawayUltrawide,
+                  TearawayDisplay | TearawayFrameClock,
 };
 
 struct Values {
@@ -64,6 +65,7 @@ struct Values {
     std::atomic<double> display_refresh_hz{0.0};
     // Read once at start by the loader (launcher/aln_frame_rate.h): 30 original, 60 enhanced. Shown by the Options menu.
     std::atomic<int> gameplay_frame_rate{30};
+    int tearaway_gameplay_rate = 60; ///< Verified by the loader, fixed for the session.
     // The window mode switch and the Cheats menu as SDL scancodes (aln_keys.h).
     std::atomic<int> window_mode_key{SDL_SCANCODE_F11};
     std::atomic<int> cheat_menu_key{SDL_SCANCODE_F10};

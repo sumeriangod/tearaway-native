@@ -1267,7 +1267,10 @@ void TestSources() {
     CHECK(Has(driver, "AlnVisualDiag::session.Stop(now, true)"));
     // The indicator: drawn with the frame counter on the foreground list, on both renderers' shared frame.
     const std::string overlay = ReadSource("gpu/shim/aln_overlay.cpp");
-    CHECK(Has(overlay, "choice_retiring || s.show_fps || NoticeShown() || AlnVisualDiag::session.Active());"));
+    CHECK(Has(Function(overlay, "bool Visible("), "|| AlnVisualDiag::session.Active()"));
+    const auto toggle = Function(overlay, "void ToggleVisualDiagnostics(");
+    CHECK(Has(toggle, "tearaway_timing_report(") &&
+          toggle.find("tearaway_timing_report(") < toggle.find("AlnVisualDiag::session.Start(now)"));
     const std::string build = Function(overlay, "void BuildFrame(");
     CHECK(Has(build, "DrawVisualDiagnosticsIndicator(*indicator);"));
     const std::string draw = Function(overlay, "void DrawVisualDiagnosticsIndicator(");

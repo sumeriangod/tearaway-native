@@ -242,8 +242,10 @@ def check_update_infrastructure():
     check(re.search(r'add_executable\(trg-updater WIN32 .*?target_link_options\(trg-updater PRIVATE -static[ )]', cmake, re.S),
           'trg-updater is not linked statically')
     checker = read('tools/check-release-folder.ps1')
-    check('trg-updater.exe imports' in checker, 'the release checker does not verify the helper imports')
     packager = read('tools/package.ps1')
+    windows_forbidden = re.search(r'\$ForbiddenWindowsNames = @\(([^)]*)\)', checker)
+    check('trg-updater.exe' not in packager and windows_forbidden is not None and
+          "'trg-updater.exe'" in windows_forbidden.group(1), 'the Windows package can include the development updater')
     check('check-release-folder.ps1' in packager and "'-Zip'" in packager and "'-Folder'" in packager,
           'tools/package.ps1 does not check the staged folder and the ZIP')
     check('tools\\test-release-check.ps1' in read('tools/test.ps1'), 'the release checker test is not run by tools/test.ps1')
@@ -326,8 +328,7 @@ def check_release_notes(current):
 
 
 def check_release_programs():
-    """The Windows programs link without a PE time stamp and are staged without symbols, checked before the ZIP is
-    written; the packager prints the hashes of the ZIP and both programs, and RELEASE_SECURITY.md lists all four files."""
+    """Check the Windows release executable, PE metadata and the hashes reported by the packager."""
     cmake = read('CMakeLists.txt')
     windows = re.search(r'if \(WIN32\)\n(.*?)\nelse\(\)', cmake[cmake.index('add_executable(tearaway '):], re.S)
     check(windows is not None and 'target_link_options(tearaway PRIVATE' in windows.group(1) and
@@ -341,20 +342,20 @@ def check_release_programs():
           '-Wl,--lto-O3' not in windows.group(1) and 'trg-updater' not in windows.group(1).split('foreach(lto_target')[-1].split(')')[0],
           'tearaway.exe Release is not linked with ThinLTO at -O2, or the update helper is in the LTO target list')
     package = read('tools/package.ps1')
-    check("& $objcopy --strip-all $loader (Join-Path $stage 'tearaway.exe')" in package and
-          package.count('& $objcopy --strip-all "--add-gnu-debuglink=') == 1 and '--strip-debug' not in package,
+    check('& $objcopy --strip-all $loader $stageLoader' in package and
+          '--add-gnu-debuglink' not in package and '--strip-debug' not in package,
           'tools/package.ps1 stages tearaway.exe with a debug link, or a program with its symbol table')
-    check("Get-PeDebugMetadataProblems (Join-Path $stage 'tearaway.exe')" in package,
-          'tools/package.ps1 does not refuse an tearaway.exe that still has debug metadata')
+    check('Get-PeDebugMetadataProblems $stageLoader' in package,
+          'tools/package.ps1 does not refuse a tearaway.exe that still has debug metadata')
     check('Get-PeDebugMetadataProblems $exe' in read('tools/check-release-folder.ps1'),
           'tools/check-release-folder.ps1 does not check tearaway.exe for debug metadata')
-    check('function Test-ReleaseProgram' in package and "Test-ReleaseProgram (Join-Path $stage $program)" in package and
+    check('function Test-ReleaseProgram' in package and 'Test-ReleaseProgram $stageLoader' in package and
           'the PE header has a link time stamp' in package and 'it still has a COFF symbol table' in package,
           'tools/package.ps1 does not refuse a stamped or unstripped program')
-    check("foreach ($program in 'tearaway.exe', 'trg-updater.exe') {\n    Write-Host" in package.replace('\r\n', '\n'),
-          'tools/package.ps1 does not print the hashes of both programs')
+    check('tearaway.exe SHA-256:' in package and 'Get-FileHash -LiteralPath $stageLoader' in package,
+          'tools/package.ps1 does not print the hash of the staged executable')
     security = read('docs/RELEASE_SECURITY.md')
-    for name in ('TearawayNative-v<version>-windows-x64.zip', '`tearaway.exe`', '`trg-updater.exe`',
+    for name in ('TearawayNative-v<version>-windows-x64.zip', '`tearaway.exe`', '`tearaway_dlss.dll`',
                  '--no-insert-timestamp', '--strip-all', 'no debug link'):
         check(name in security, f'docs/RELEASE_SECURITY.md does not name {name}')
     check(re.search(r'\bpack(ing|er)?\b.*obfuscat', security, re.S) is not None,

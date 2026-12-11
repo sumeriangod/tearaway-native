@@ -129,7 +129,7 @@ constexpr char kShowLauncherHelp[] =
     "Off starts the game directly. Hold Shift while starting, or start the program with --launcher, to bring it back.";
 #endif
 constexpr char kWindowSizeHelp[] =
-    "The game window's size in pixels in Windowed mode. The picture keeps its shape: other window shapes get black bars.";
+    "Sets the size of the game window in pixels. Choose the render resolution on the Graphics page.";
 constexpr char kGraphicsCardHelp[] =
     "Selects which graphics card renders the game. If the selected card is no longer available, the first available "
     "card is used.";
@@ -144,9 +144,6 @@ constexpr char kSharpenHelp[] =
 constexpr char kAspectRatioHelp[] =
     "Sets the shape of the render target and the Window size choices. Shapes other than 16:9 are experimental: the "
     "game's HUD and menus are laid out for 16:9.";
-constexpr char kRenderResolutionHelp[] =
-    "The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. "
-    "1440p and above need a powerful graphics card.";
 constexpr char kControllerPromptsHelp[] =
     "PlayStation keeps the game's original symbols. Xbox shows Xbox buttons and an Xbox controller. Applies after a restart.";
 constexpr char kAntiAliasingHelp[] =
@@ -663,8 +660,9 @@ private:
     }
 
     void NormalizeGraphicsSettings() {
-        if (RestrictedToNativeResolution(build_) &&
-            settings_.Get(kRenderResolutionKey, kNativeResolution) != kNativeResolution) {
+        const auto saved = settings_.Get(kRenderResolutionKey, kNativeResolution);
+        const auto& resolution = aln_resolutions[aln_resolution_index(saved.c_str())];
+        if (saved != resolution.key || !RenderResolutionName(build_, resolution)) {
             settings_.Set(kRenderResolutionKey, kNativeResolution);
         }
         if (!SupportsAspectRatio(build_, SavedAspectRatio())) {
@@ -1466,7 +1464,7 @@ private:
         std::vector<trg::Option> aspects;
         for (const AlnAspectRatio& aspect : aln_aspect_ratios) {
             if (SupportsAspectRatio(build_, aspect)) {
-                const bool experimental = build_ && build_->display_data_offset &&
+                const bool experimental = (!build_ || build_->tearaway_display) &&
                                           std::string_view(aspect.key) == "21:9";
                 aspects.push_back({aspect.key, experimental ? "21:9 Ultrawide (Experimental)" : aspect.name});
             }
@@ -1609,6 +1607,17 @@ private:
 #endif
 
     void PageGraphics(trg::Ui& ui) {
+        std::vector<trg::Option> resolutions;
+        const AlnAspectRatio& aspect = SavedAspectRatio();
+        for (const AlnResolution& resolution : aln_resolutions) {
+            if (const char* name = RenderResolutionName(build_, resolution)) {
+                AlnResolution target = !build_ || build_->tearaway_display
+                    ? aln_tearaway_render_target(&resolution, &aspect) : aln_render_target(&resolution, &aspect);
+                target.name = name;
+                resolutions.push_back({resolution.key, ResolutionLabel(target)});
+            }
+        }
+        ui.Combo("Render resolution", AlnGraphics::RenderResolutionHelp, kRenderResolutionKey, kNativeResolution, resolutions);
 #ifdef _WIN32
         const bool offer_dlss = build_ && build_->scene_scale;
 #else
@@ -1636,12 +1645,6 @@ private:
                 ui.Combo("Render scale", "Reduces the 3D resolution while keeping the HUD at the game's output size.",
                          kRenderScaleKey, "100", options);
             }
-        } else {
-            std::vector<trg::Option> options;
-            for (const AlnResolution& resolution : aln_resolutions) {
-                options.push_back({resolution.key, ResolutionLabel(resolution)});
-            }
-            ui.Combo("Render resolution", kRenderResolutionHelp, kRenderResolutionKey, kNativeResolution, options);
         }
         ui.Toggle("Sharpening",
                   dlss_selected ? "Applies to the FSR 3.1 fallback when DLSS is unavailable." : kSharpenHelp,
@@ -1722,6 +1725,14 @@ private:
         }
         ui.Combo("Game language", "Applies at launch. Uses English voices when localized voices are unavailable.",
                  GameLanguageKeyForTitle(title_id), kDefaultGameLanguage, languages);
+        if (!build_ || build_->tearaway_display) {
+            std::vector<trg::Option> rates;
+            for (const auto& rate : AlnGraphics::TearawayGameplayRates) {
+                rates.push_back({std::string(rate.value), std::string(rate.label)});
+            }
+            ui.Combo(frame_rate::kTearawayRateLabel, frame_rate::kTearawayRateHelp,
+                     frame_rate::kTearawayRateKey, "60", rates);
+        }
         if (build_ && build_->frame_rate) {
             ui.Row("Frame rate", frame_rate::kHelp);
             FrameRateCombo();

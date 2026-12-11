@@ -1217,7 +1217,8 @@ void PipelineCache::WarmUp(const std::function<void(u32, u32)>& progress) {
 bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progress) {
     const auto& game = Common::ElfInfo::Instance();
     auto& db = Storage::DataBase::Instance();
-    if (game.GameSerial() != "CUSA00562" || game.AppVer() != "1.04" ||
+    if ((game.GameSerial() != "CUSA00562" && game.GameSerial() != "CUSA01607") ||
+        game.AppVer() != "1.04" ||
         !EmulatorSettings.IsPipelineCacheEnabled() || !db.ConcurrentReads() ||
         EmulatorSettings.IsShaderCollect() || EmulatorSettings.IsPatchShaders() ||
         EmulatorSettings.IsDumpShaders()) {

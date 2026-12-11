@@ -100,6 +100,18 @@ inline int ParseAnisotropy(int value) {
 /// render_resolution as the launcher stores it (launcher/resolution.c); anything else is native.
 inline constexpr std::array<std::string_view, 6> RenderResolutionKeys = {"native", "480p", "720p", "1440p", "1800p", "4K"};
 inline constexpr std::string_view NativeResolutionKey = "native";
+struct Choice {
+    std::string_view value;
+    std::string_view label;
+};
+inline constexpr Choice TearawayGameplayRates[] = {
+    {"60", "60 FPS (Original)"}, {"120", "Up to 120 FPS (Highly Experimental)"},
+};
+inline constexpr Choice TearawayRenderResolutions[] = {
+    {"native", "1080p"}, {"1440p", "1440p"}, {"4K", "4K (2160p)"},
+};
+inline constexpr char RenderResolutionHelp[] =
+    "Sets the base resolution of the game and HUD on the next launch. Render scale and DLSS can lower the 3D resolution.";
 inline std::string_view ParseRenderResolution(std::string_view text) {
     const int index = IndexOf(RenderResolutionKeys, text, -1);
     return index < 0 ? NativeResolutionKey : RenderResolutionKeys[std::size_t(index)];
