@@ -41,7 +41,7 @@ inline constexpr size_t kDumpChunkBytes = 64 * 1024;
 // session that reused the log's number is older than that.
 inline constexpr int kDumpPairingSeconds = 120;
 inline constexpr int kDumpUploadAttempts = 3;
-// src/crash_guard.c writes alienation_NNN_K.dmp, K = 2..19, when alienation_NNN.dmp is taken.
+// src/crash_guard.c writes tearaway_unfolded_NNN_K.dmp, K = 2..19, when tearaway_unfolded_NNN.dmp is taken.
 inline constexpr int kMostDumpAttempts = 19;
 
 // How far a session got: kGameStarted left the launcher for the game, kGameplay reached the game's own code.
@@ -60,7 +60,7 @@ enum class LogEnding { kNone, kDeviceLost, kSimulatedDeviceLost };
 
 struct CrashDump {
     std::filesystem::path path;
-    // The log's own dump name, the one the report announces, whichever alienation_NNN[_K].dmp holds the bytes.
+    // The log's own dump name, the one the report announces, whichever tearaway_unfolded_NNN[_K].dmp holds the bytes.
     std::string name;
     uintmax_t bytes = 0;
     std::filesystem::file_time_type written{};
@@ -89,9 +89,9 @@ struct GameLog {
 std::vector<GameLog> FindGameLogs(const std::filesystem::path& folder, const std::filesystem::path& running_log,
                                   size_t most = kMostGameLogs);
 
-// "alienation_003.dmp" for "alienation_003.log"; empty for any other name.
+// "tearaway_unfolded_003.dmp" for "tearaway_unfolded_003.log"; empty for any other name.
 std::string DumpNameOf(std::string_view log_name);
-// Every name the crash guard can give the log's dumps: alienation_003.dmp, then alienation_003_2.dmp to _19.
+// Every name the crash guard can give the log's dumps: tearaway_unfolded_003.dmp, then tearaway_unfolded_003_2.dmp to _19.
 std::vector<std::string> DumpNamesOf(std::string_view log_name);
 
 // Whether `dump` may go with `log`: one of the log's own dump names, beside it, a regular file written in the log's session,

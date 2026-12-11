@@ -3847,7 +3847,7 @@ bool Rasterizer::IsMapped(VAddr addr, u64 size) {
 
 /// tw: the reason a T# cannot be a real texture, or nullptr. Junk descriptors left in unused texture slots (Tearaway)
 /// must not reach the texture cache nor the specialization key. From bahamutfan64/shadPS4 tearaway-combined (516c2195,
-/// f008e72d, cba3fe63, 2da31f81, d8337132, 13699351, 48cdd8cd), with alienation's own format table.
+/// f008e72d, cba3fe63, 2da31f81, d8337132, 13699351, 48cdd8cd), using this renderer's format table.
 const char* Rasterizer::ImageSharpRejectReason(const AmdGpu::Image& tsharp, bool is_depth) {
     const auto data_fmt = tsharp.GetDataFmt();
     if (!memory->IsValidGpuMapping(tsharp.Address(), 0)) {

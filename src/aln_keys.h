@@ -24,7 +24,7 @@ typedef enum {
 #define ALN_KEY_FIRST_HOTKEY ALN_KEY_HOTKEY_CHEATS
 
 typedef struct {
-    const char *ini_key; /* the line in alienation.ini */
+    const char *ini_key; /* the line in the settings file */
     const char *label;   /* the launcher's row */
     int default_scancode;
 } AlnKeyInfo;
@@ -44,7 +44,7 @@ const char *aln_key_name(int scancode, char *buffer, size_t size);
 
 /* Applies one saved line to the map; false when the key is not an action or the value names no bindable key. */
 int aln_keys_apply(AlnKeyMap *map, const char *ini_key, const char *value);
-/* Defaults, then every valid binding in the alienation.ini at `path`; a missing file or line keeps the default. */
+/* Defaults, then every valid binding in the settings file at `path`; a missing file or line keeps the default. */
 void aln_keys_load(const char *path, AlnKeyMap *map);
 
 #ifdef __cplusplus

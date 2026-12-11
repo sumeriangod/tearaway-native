@@ -1,4 +1,4 @@
-/* The menus' network status box (bottom right) shows Alienation PC's online state instead of Housemarque's UNX Global
+/* The menus' network status box (bottom right) shows the port's online state instead of Housemarque's UNX Global
  * Matrix login, a server that no longer exists and that squads never needed. The game's own status machine still paints
  * the box (its authorization code never completes, so it never dials the server); its script patch
  * (launcher/online_status_script.c) asks the auth native for the state to paint. The box texts come from the game's

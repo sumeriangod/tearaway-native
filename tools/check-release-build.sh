@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Verifies that a Linux build directory is a completed Release build, before an official AppImage stages it.
 #
-#   tools/check-release-build.sh BUILD_DIR [ALIENATION]
+#   tools/check-release-build.sh BUILD_DIR [TARGET]
 set -euo pipefail
 die() { echo "ERROR: $*" >&2; exit 1; }
 
-dir=${1:?usage: check-release-build.sh BUILD_DIR [ALIENATION]}
+dir=${1:?usage: check-release-build.sh BUILD_DIR [TARGET]}
 dir=$(cd -- "$dir" && pwd) || die "build directory not found: $1"
 loader=${2:-$dir/bin/tearaway}
 cache=$dir/CMakeCache.txt

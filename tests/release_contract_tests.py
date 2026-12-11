@@ -213,6 +213,13 @@ def check_renderer_policy():
           'the release notes do not state the Vulkan requirement')
 
 
+def check_public_branding():
+    docs = (ROOT / 'docs').rglob('*.md')
+    for path in [ROOT / 'README.md', ROOT / 'packaging/README.txt', ROOT / 'server/lobby/README.md', *docs]:
+        check('alienation' not in path.read_text(encoding='utf-8').lower(),
+              f'{path.relative_to(ROOT)} still uses the former product name')
+
+
 def check_update_infrastructure():
     paths = read('launcher/updater/update_paths.cpp')
     check('IsLinkReparsePoint' in paths and 'IsReparseTagNameSurrogate' in paths,
@@ -369,6 +376,7 @@ def main():
     check_desktop_and_metainfo(current)
     check_packagers()
     check_renderer_policy()
+    check_public_branding()
     check_update_infrastructure()
     check_ffmpeg()
     check_release_notes(current)

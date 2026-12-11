@@ -818,7 +818,7 @@ public:
         if (it == entries.end()) {
             entries.push_back({.key = key});
         }
-        // tw: alienation's SharpFetch has no summary: an unknown location makes it unfetchable.
+        // SharpFetch has no summary here. An unknown location makes it unfetchable.
         const bool is_guardable =
             std::ranges::none_of(key.offsets, [](SharpLocation o) { return o == UNKNOWN_LOCATION; }) &&
             key.load_mask != 0;

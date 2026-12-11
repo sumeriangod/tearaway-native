@@ -1541,8 +1541,9 @@ void TestReceiptsStayOutOfLogsAndSettings() {
     }
     CHECK(!Has(ReadAll(kSource / "launcher" / "settings.cpp"), "receipt"));
     CHECK(!Has(ReadAll(kSource / "launcher" / "online_settings.cpp"), "receipt"));
+    CHECK(std::string_view(kReportHistoryFile) != "tearaway.ini");
     CHECK(std::string_view(kReportHistoryFile) != "alienation.ini");
-    const std::string online = ReadAll(kSource / "docs" / "ONLINE.md");
+    const std::string online = ReadAll(kSource / "server" / "lobby" / "README.md");
     CHECK(Has(online, "incident.status") && Has(online, "receipt"));
 }
 

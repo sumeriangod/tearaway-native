@@ -1,7 +1,7 @@
 Third-party material in the Tearaway Unfolded PC port. The port's own code is GPL-2.0-or-later and its
 libSceJson2 code (AnyPS5, below) is GPL-2.0-only, so the program is distributed under GPL-2.0 (LICENSE.txt).
-The base PC runtime comes from https://github.com/saulob/alienation-pc. The loader, runtime and video core
-lineage is listed in docs/REFERENCES.md and gpu/VENDOR.txt of the source.
+The base PC runtime comes from https://github.com/saulob/alienation-pc. See the credits in README.md and
+gpu/VENDOR.txt in the source tree for the runtime and video core provenance.
 
 In the Windows package, the licence texts named below are in licenses\<folder>\, and licenses\MSYS2-PACKAGES.txt
 lists the exact version and source package of every MSYS2 dependency that ships next to tearaway.exe or is compiled
@@ -313,9 +313,9 @@ Gamepad Asset Pack, Xbox Series X Controller VSCView Black.svg
   Author: Al. Lopez
   License: MIT License, Copyright (c) 2024 Al. Lopez
   Source: Controller Asset Pack/Xbox Wireless Controller Images/Default Theme/Theme SVG/Xbox Series X Color/Xbox Series X Controller VSCView Black.svg
-  Adapted for Alienation PC: dark body, light outlines.
+  Adaptation uses a dark body and light outlines.
   The upstream README notes that some assets are based on official controller graphics. The SVG is
-  used under the repository MIT terms and is not presented as original Alienation artwork.
+  used under the repository MIT terms.
   Full notice: assets/source/controller/LICENSE-Gamepad-Asset-Pack.txt
 
 MIT License

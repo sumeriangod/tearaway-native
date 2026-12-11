@@ -216,27 +216,27 @@ const GameBuild* FindBuild(std::string_view folder) {
 
 void TestCatalog() {
     constexpr std::array<const char*, 21> kExpectedOrder = {
-        "ALIENATION Weapons Supply Pack",
-        "ALIENATION Lava Bullet Colour",
-        "ALIENATION Amaranth Bullet Colour",
-        "ALIENATION Topaz Bullet Colour",
-        "ALIENATION Bullet Colours Pack",
-        "ALIENATION Conquerors Pack",
-        "ALIENATION The Devastator",
-        "ALIENATION BioSpecialist Veteran Hero",
-        "ALIENATION Saboteur Veteran Hero",
-        "ALIENATION Tank Veteran Hero",
-        "ALIENATION The Collapser",
-        "ALIENATION Veteran Heroes Pack",
-        "ALIENATION Black Armour Paint Colour",
-        "ALIENATION Gold Armour Paint Colour",
-        "ALIENATION Chrome Armour Paint Colour",
-        "ALIENATION Armour Paint Pack",
-        "ALIENATION Survivors Pack",
-        "ALIENATION Vortex Grenade",
-        "ALIENATION Primary Weapon Hack",
-        "ALIENATION Commando Voice",
-        "ALIENATION DLC Season Pass",
+        "Weapons Supply Pack",
+        "Lava Bullet Colour",
+        "Amaranth Bullet Colour",
+        "Topaz Bullet Colour",
+        "Bullet Colours Pack",
+        "Conquerors Pack",
+        "The Devastator",
+        "BioSpecialist Veteran Hero",
+        "Saboteur Veteran Hero",
+        "Tank Veteran Hero",
+        "The Collapser",
+        "Veteran Heroes Pack",
+        "Black Armour Paint Colour",
+        "Gold Armour Paint Colour",
+        "Chrome Armour Paint Colour",
+        "Armour Paint Pack",
+        "Survivors Pack",
+        "Vortex Grenade",
+        "Primary Weapon Hack",
+        "Commando Voice",
+        "DLC Season Pass",
     };
 
     const auto catalog = DlcCatalog();
@@ -280,14 +280,14 @@ void TestIdentityAndDiagnostics(const fs::path& scratch) {
         {"CATEGORY", "ac"},
         {"TITLE_ID", "CUSA00062"},
         {"CONTENT_ID", "EP9000-CUSA00062_00-ANALLWEAPONS0001"},
-        {"TITLE", "ALIENATION Weapons Supply Pack"},
+        {"TITLE", "Weapons Supply Pack"},
         {"VERSION", "01.00"},
     };
     Addon addon;
     CHECK(AddonIdentity(Sfo(valid_fields), "CUSA00062", addon));
     CHECK(CatalogAddonIdentity(Sfo(valid_fields), "CUSA00062", addon));
     CHECK(addon.label == "ANALLWEAPONS0001");
-    CHECK(addon.friendly_name == "ALIENATION Weapons Supply Pack");
+    CHECK(addon.friendly_name == "Weapons Supply Pack");
     CHECK(!AddonIdentity(Sfo(valid_fields), "CUSA04430", addon));
     CHECK(!AddonIdentity(Sfo(valid_fields), "../escape", addon));
 
@@ -344,7 +344,7 @@ void TestIdentityAndDiagnostics(const fs::path& scratch) {
     {
         auto fields = valid_fields;
         fields["CONTENT_ID"] = "EP9000-CUSA00062_00-ANFUTUREDLC00001";
-        fields["TITLE"] = "ALIENATION Future Pack";
+        fields["TITLE"] = "Future Pack";
         fields["FORMAT"] = "obs";
         const fs::path pkg = scratch / "diag-pkgs" / "unknown-label.PKG";
         WriteSfoOnlyPackage(pkg, fields["CONTENT_ID"], Sfo(fields));
@@ -565,8 +565,8 @@ void TestBatchAndPageViews(const fs::path& scratch) {
                                              std::string_view(name) == "DLC Season Pass"));
     }
 
-    CHECK(DlcDisplayName("ALIENATION Weapons Supply Pack") == "Weapons Supply Pack");
-    CHECK(DlcDisplayName("ALIENATION Lava Bullet Colour") == "Lava Bullet Colour");
+    CHECK(DlcDisplayName("  Weapons Supply Pack") == "Weapons Supply Pack");
+    CHECK(DlcDisplayName("Lava Bullet Colour") == "Lava Bullet Colour");
     CHECK(DlcDisplayName("Vortex Grenade") == "Vortex Grenade");
 
     // No game installed -> actions disabled, clear message, the 18 add-ons in compact alphabetical rows.
@@ -693,13 +693,13 @@ void TestBatchAndPageViews(const fs::path& scratch) {
     {
         InstallResult single_ok;
         single_ok.status = InstallStatus::kInstalled;
-        single_ok.detail = "ALIENATION Armour Paint Pack";
+        single_ok.detail = "Armour Paint Pack";
         const DlcFeedback fb_ok = FormatDlcSingleFeedback(single_ok);
         CHECK(fb_ok.text == "Installed Armour Paint Pack" && !fb_ok.is_error);
 
         InstallResult single_dup;
         single_dup.status = InstallStatus::kUpToDate;
-        single_dup.detail = "ALIENATION Armour Paint Pack";
+        single_dup.detail = "Armour Paint Pack";
         const DlcFeedback fb_dup = FormatDlcSingleFeedback(single_dup);
         CHECK(fb_dup.text == "Armour Paint Pack is already installed" && !fb_dup.is_error);
 
@@ -750,7 +750,7 @@ void TestBatchAndPageViews(const fs::path& scratch) {
         {"CATEGORY", "ac"},
         {"TITLE_ID", "CUSA00062"},
         {"CONTENT_ID", "EP9000-CUSA00062_00-ANUNKNOWNDLC9999"},
-        {"TITLE", "ALIENATION Unknown Pack"},
+        {"TITLE", "Unknown Pack"},
     };
     WriteSfoOnlyPackage(folder / "b_unknown.pkg", unknown_sfo.at("CONTENT_ID"), Sfo(unknown_sfo));
     WriteSfoOnlyPackage(folder / "A_ALREADY.PKG", catalog[0].content_id, Sfo(already_sfo));
@@ -841,7 +841,7 @@ void TestBundlesAndCatalogConsistency(const fs::path& scratch) {
               "bundle feedback: " + FormatDlcSingleFeedback(bundle).text);
 
     // A label outside the catalog is refused as an unknown package with its diagnostics block.
-    WriteSfoOnlyPackage(pkgs / "unlisted.pkg", unlisted, package_sfo(unlisted, "ALIENATION Unlisted"));
+    WriteSfoOnlyPackage(pkgs / "unlisted.pkg", unlisted, package_sfo(unlisted, "Unlisted"));
     const InstallResult unknown = InstallAddon(pkgs / "unlisted.pkg", roots, "CUSA00062");
     CHECK(unknown.status == InstallStatus::kUnsupportedDlc && !unknown.dlc_bundle && !unknown.diagnostics.empty());
     CHECK(DescribeAddonInstall(unknown).title == "DLC not supported yet");
@@ -862,7 +862,7 @@ void TestBundlesAndCatalogConsistency(const fs::path& scratch) {
     PlaceValidInstalledAddon(roots, *conquerors);
     for (const std::string label : {"ANUNLISTEDDLC003", "ANUNLISTEDDLC002"}) {
         const std::string id = "EP9000-CUSA00062_00-" + label;
-        Write(root / label / "sce_sys" / "param.sfo", package_sfo(id, "ALIENATION Uncatalogued"));
+        Write(root / label / "sce_sys" / "param.sfo", package_sfo(id, "Uncatalogued"));
         Write(root / label / ".aln_addon", id + "\n");
     }
     std::vector<std::string> notes;
@@ -1766,7 +1766,7 @@ void TestStartupDlcLogging(const fs::path& scratch) {
         for (size_t i = 0; i < 256; ++i) {
             char label[17];
             std::snprintf(label, sizeof(label), "TESTDLC%09zu", i);
-            many.push_back({"ALIENATION Synthetic " + std::string(label), label, true});
+            many.push_back({"Synthetic " + std::string(label), label, true});
         }
         const std::vector<std::string> lines = FormatDlcStartupLog(many);
         CHECK_MSG(lines.size() == 1 + kDlcStartupLogDetailLimit + 1,

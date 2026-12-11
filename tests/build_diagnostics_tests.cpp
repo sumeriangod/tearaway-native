@@ -526,9 +526,9 @@ void TestIdentity() {
         MemorySource source(false);
         FillGame(source, GameSfo(kEurope, kEuropeContent, "gd", "01.07", "01.00"));
         const BuildDiagnosis d = Diagnose(&source, GameSfo(kEurope, kEuropeContent, "gd", "01.07", "01.00"));
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(!d.lines.empty() && d.lines.front() == kBuildDiagnosticsBegin && d.lines.back() == kBuildDiagnosticsEnd);
-        CHECK(Has(d, "classification: Alienation identified"));
+        CHECK(Has(d, "classification: legacy game identified"));
         CHECK(Has(d, "evidence: TITLE_ID and CONTENT_ID are a supported build's"));
         CHECK(Has(d, "Housemarque blocks with 1 Stated bytecode (DATS) block"));
         CHECK(Has(d, "Havok holds 3 of 3 player rigs"));
@@ -539,15 +539,15 @@ void TestIdentity() {
         CHECK(Has(d, "confidence: high"));
     }
     {
-        // A new title id: the metadata names Alienation, the files are its own.
+        // A new title id: the metadata matches the legacy title, the files are its own.
         MemorySource source(false);
         const std::string sfo = GameSfo("CUSA77777", "UP9000-CUSA77777_00-ALIENATIONGAMEUS", "gd", "01.00", "01.00");
         FillGame(source, sfo);
         const BuildDiagnosis d = Diagnose(&source, sfo);
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(Has(d, "region from CONTENT_ID: USA (prefix UP, label suffix US)"));
         CHECK(Has(d, "CUSA00062 1.00 \xC2\xB7 EUR: another TITLE_ID (CUSA00062)"));
-        CHECK(Has(d, "evidence: CONTENT_ID label ALIENATIONGAMEUS names Alienation"));
+        CHECK(Has(d, "evidence: CONTENT_ID label ALIENATIONGAMEUS matches the legacy title"));
     }
     {
         // The USA release's title id is a reference for classification, never a supported build.
@@ -555,7 +555,7 @@ void TestIdentity() {
         MemorySource source(false);
         FillGame(source, sfo);
         const BuildDiagnosis d = Diagnose(&source, sfo);
-        CHECK(d.classification == SourceClass::kAlienation && Has(d, "is the USA Alienation release (never supported)"));
+        CHECK(d.classification == SourceClass::kLegacyGame && Has(d, "identifies the unsupported USA build of the legacy title"));
     }
     {
         // A known title id with another CONTENT_ID and nothing else: probably Alienation, never analyzed in full.
@@ -564,10 +564,10 @@ void TestIdentity() {
         source.Add("sce_sys/param.sfo", sfo);
         source.Add("eboot.bin", MakeEboot());
         const BuildDiagnosis d = Diagnose(&source, sfo);
-        CHECK(d.classification == SourceClass::kProbableAlienation);
-        CHECK(Has(d, "classification: probably Alienation, incomplete evidence"));
+        CHECK(d.classification == SourceClass::kProbableLegacyGame);
+        CHECK(Has(d, "classification: probable legacy game, incomplete evidence"));
         CHECK(!Has(d, "6. Executable") && Has(d, "features examined: 0 (compatibility analysis skipped)"));
-        CHECK(Has(d, "evidence that this is Alienation"));
+        CHECK(Has(d, "evidence of the legacy title"));
     }
     {
         // A different region: the label and the prefix disagree.
@@ -587,7 +587,7 @@ void TestIdentity() {
         source.Add("sce_module/libSceFios2.prx", Module());
         const BuildDiagnosis d = Diagnose(&source, sfo);
         CHECK(d.classification == SourceClass::kOtherGame && d.lines.empty());
-        CHECK(!d.evidence.empty() && d.evidence[0].find("nothing names Alienation") != std::string::npos);
+        CHECK(!d.evidence.empty() && d.evidence[0].find("no legacy title markers") != std::string::npos);
     }
     {
         // A file that only says "Alienation" in its title is not enough.
@@ -596,7 +596,7 @@ void TestIdentity() {
                                         "My Alienation Tribute");
         source.Add("sce_sys/param.sfo", sfo);
         const BuildDiagnosis d = Diagnose(&source, sfo);
-        CHECK(d.classification == SourceClass::kProbableAlienation && !Has(d, "6. Executable"));
+        CHECK(d.classification == SourceClass::kProbableLegacyGame && !Has(d, "6. Executable"));
     }
     {
         // Incomplete and contradictory metadata, a malformed param.sfo.
@@ -605,7 +605,7 @@ void TestIdentity() {
                                      {"CATEGORY", "zz"}, {"VERSION", "1.0"}});
         FillGame(source, sfo);
         const BuildDiagnosis d = Diagnose(&source, sfo);
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(Has(d, "missing fields: APP_VER"));
         CHECK(Has(d, "invalid fields: VERSION, CATEGORY"));
         CHECK(Has(d, "contradictions: CONTENT_ID names another title id than TITLE_ID"));
@@ -762,7 +762,7 @@ void TestPackages(const fs::path& scratch) {
         update.Add("sce_sys/param.sfo", sfo);
         update.Add("eboot.bin", MakeEboot());
         const BuildDiagnosis d = Diagnose(&update, sfo, Facts("update.pkg"));
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(Has(d, "kind: update package") && Has(d, "CATEGORY gp: an update, laid over its base package"));
         CHECK(Has(d, "evidence: an update (CATEGORY gp) carrying eboot.bin"));
         CHECK(Has(d, "sce_module/libc.prx: absent from this update: expected in the base package"));
@@ -779,7 +779,7 @@ void TestPackages(const fs::path& scratch) {
         update.Add("sce_sys/param.sfo", sfo);
         update.Add("stream.dat", MakeStream());
         const BuildDiagnosis d = Diagnose(&update, sfo, Facts("update.pkg"));
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(Has(d, "eboot.bin SHA-256: none: this update carries no eboot.bin"));
         CHECK(Has(d, "received eboot.bin: none (") && !Has(d, "received eboot.bin SHA-256"));
         CHECK(Has(d, "Skip Intro [EXECUTABLE SITE]: not analyzed"));
@@ -934,7 +934,7 @@ void TestStream() {
     game.Add("stream.dat", broken);
     d = Diagnose(&game, sfo);
     CHECK(Has(d, "stopped: not a block header at "));
-    CHECK(d.classification == SourceClass::kAlienation && Has(d, "Stated bytecode: not analyzed: stream.dat walk stopped"));
+    CHECK(d.classification == SourceClass::kLegacyGame && Has(d, "Stated bytecode: not analyzed: stream.dat walk stopped"));
 }
 
 // ---- reading safely -------------------------------------------------------------------------------------------------
@@ -1011,7 +1011,7 @@ void TestSafety(const fs::path& scratch) {
     // Diagnosing reads only: every file of the game is the same afterwards.
     const auto before = Snapshot(game);
     const BuildDiagnosis d = Diagnose(source.get(), sfo);
-    CHECK(d.classification == SourceClass::kAlienation && Snapshot(game) == before);
+    CHECK(d.classification == SourceClass::kLegacyGame && Snapshot(game) == before);
     CHECK(Has(d, "Render Resolution: accepted") && Snapshot(game) == before);
     if (linked) {
         CHECK(Has(d, " links not followed"));
@@ -1032,7 +1032,7 @@ void TestSafety(const fs::path& scratch) {
     FillGame(cut, sfo);
     cut.files()["eboot.bin"].resize(300);
     const BuildDiagnosis truncated = Diagnose(&cut, sfo);
-    CHECK(truncated.classification == SourceClass::kAlienation && Has(truncated, "mapping: not mappable: out of bounds"));
+    CHECK(truncated.classification == SourceClass::kLegacyGame && Has(truncated, "mapping: not mappable: out of bounds"));
     CHECK(Has(truncated, "SELF/ELF mapping: not mappable: out of bounds"));
 
     // Cancelling stops the analysis without a report.
@@ -1050,7 +1050,7 @@ void TestReport(const fs::path& scratch) {
     FillGame(game, sfo);
     game.Add(std::string("evil\x07name.bin"), std::string("x"));
     const BuildDiagnosis d = Diagnose(&game, sfo);
-    CHECK(d.classification == SourceClass::kAlienation);
+    CHECK(d.classification == SourceClass::kLegacyGame);
     CHECK(std::count(d.lines.begin(), d.lines.end(), std::string(kBuildDiagnosticsEnd)) == 1 && d.lines.back() == kBuildDiagnosticsEnd);
     CHECK(std::count(d.lines.begin(), d.lines.end(), std::string(kBuildDiagnosticsBegin)) == 1);
     for (const std::string& line : d.lines) {
@@ -1065,7 +1065,7 @@ void TestReport(const fs::path& scratch) {
                                 "12. Production locator verdicts", "13. Missing information", "14. Summary"}) {
         CHECK(std::count(d.lines.begin(), d.lines.end(), std::string(section)) == 1);
     }
-    for (const char* key : {"identification: Alienation identified", "source: extracted game folder", "TITLE_ID: CUSA00062",
+    for (const char* key : {"identification: legacy game identified", "source: extracted game folder", "TITLE_ID: CUSA00062",
                             "CONTENT_ID: EP9000-CUSA00062_00-ALIENATIONGAMEEU", "region: Europe", "APP_VER: 01.07 | VERSION: 01.00 | CATEGORY: gd",
                             "eboot.bin SHA-256: ", "SELF/ELF mapping: eboot and modules mapped", "modules valid: ", "features examined: ",
                             "features with a unique match: ", "locators accepted: ", "locators rejected: ", "ambiguous sites: ",
@@ -1073,7 +1073,7 @@ void TestReport(const fs::path& scratch) {
         CHECK(!Line(d, key).empty());
     }
     CHECK(Line(d, "eboot.bin SHA-256: ") == "  eboot.bin SHA-256: " + Sha256(MakeEboot()));
-    CHECK(Has(d, "TITLE: ALIENATION?UNSUPPORTED ALIENATION BUILD DIAGNOSTICS END??[31m?"));
+    CHECK(Has(d, "TITLE: ALIENATION?UNSUPPORTED GAME BUILD DIAGNOSTICS END??[31m?"));
     CHECK(LogSafe("a\nb\x01\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\xc0\xaf", 64) == "a?b?\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80??");
     CHECK(LogSafe(std::string(200, 'x'), 10) == "xxxxxxxxxx...");
 
@@ -1190,7 +1190,7 @@ void TestPreparedBuilds(const fs::path& scratch) {
             for (const std::string& line : d.lines) std::printf("%s\n", line.c_str());
         }
         CHECK(fs::last_write_time(app0 / "eboot.bin") == eboot_time && fs::last_write_time(app0 / "stream.dat") == stream_time);
-        CHECK(d.classification == SourceClass::kAlienation);
+        CHECK(d.classification == SourceClass::kLegacyGame);
         CHECK(BlockBytes(d) <= kBuildDiagnosticsBytes);
         CHECK(Has(d, "received eboot.bin SHA-256: " + std::string(build.eboot_sha256) + " (" + BuildDisplayName(build) + "'s)"));
         CHECK(Has(d, "verdict: the metadata and the executable are " + BuildDisplayName(build)));
@@ -1282,7 +1282,7 @@ void TestRealPackages() {
         const BuildDiagnosis d = Diagnose(source.get(), package.sfo(), facts);
         const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         std::printf("real package: %s is %s, analyzed in place in %.1f s\n", facts.file_name.c_str(), identity.build->label, seconds);
-        CHECK(d.classification == SourceClass::kAlienation && BlockBytes(d) <= kBuildDiagnosticsBytes);
+        CHECK(d.classification == SourceClass::kLegacyGame && BlockBytes(d) <= kBuildDiagnosticsBytes);
         CHECK(Has(d, "inner file system: readable, read in place (nothing unpacked)"));
         CHECK(Has(d, "received eboot.bin SHA-256: " + std::string(identity.build->eboot_sha256)));
         for (const char* feature : {"Render Resolution: accepted", "Skip Intro: accepted", "Exit Game: native hooks: accepted"}) {

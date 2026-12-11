@@ -111,7 +111,7 @@ int runtime_user_player(int32_t user);
 uintptr_t runtime_font_resolve(const char *name);
 /* The accented letters composed into the font atlas, `cell` pixels square; the data must outlive the process's fonts. */
 uintptr_t runtime_eventflag_resolve(const char *name);
-/* Tearaway Unfolded imports alienation-pc does not answer, and the few it answers differently (src/runtime_tearaway.c);
+/* Tearaway Unfolded imports the shared runtime does not answer, and the few it answers differently (src/runtime_tearaway.c);
  * resolved before the other tables. */
 uintptr_t runtime_tearaway_resolve(const char *name);
 /* The tearaway.ini whose keyboard bindings the pad reads, once, at the first sample. */

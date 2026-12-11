@@ -14,7 +14,6 @@
 namespace aln {
 
 inline constexpr char kPortName[] = TEARAWAY_PORT_NAME;
-inline constexpr char kPortRepository[] = "github.com/saulob/alienation-pc";
 
 // A package of a build, by its param.sfo APP_VER and VERSION. An update (CATEGORY gp) is applied over the packages
 // before it.

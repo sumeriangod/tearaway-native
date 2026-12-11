@@ -343,7 +343,7 @@ InstallResult UnsupportedOrFailure(const GameCheck& check, DiagnosisRequest requ
         return Failure(InstallStatus::kCancelled);
     }
     const bool game_identified = diagnosis.classification == SourceClass::kTearaway ||
-                                 diagnosis.classification == SourceClass::kAlienation;
+                                 diagnosis.classification == SourceClass::kLegacyGame;
     InstallResult result = Failure(game_identified ? InstallStatus::kUnsupportedBuild : FromCheck(check), check.detail);
     result.diagnostics = std::move(diagnosis.lines);
     return result;

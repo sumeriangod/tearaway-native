@@ -450,7 +450,8 @@ void TestManifestSettings() {
             CHECK(IsValidSetting(key, value));
         }
     }
-    CHECK(keys == std::set<std::string>({"display_mode", "vsync", "frame_rate"}));
+    CHECK(keys == std::set<std::string>({"display_mode", "vsync", "render_resolution",
+                                         "tearaway_gameplay_rate", "frame_rate"}));
     for (const std::string& key : keys) {
         bool managed = false;
         for (const ManagedSetting& setting : ManagedSettings()) {

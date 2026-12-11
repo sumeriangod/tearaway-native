@@ -46,11 +46,11 @@ inline constexpr Choice kMultiplierChoices[] = {
 
 struct CheatInfo {
     Cheat cheat;
-    const char* key; ///< the alienation.ini line
+    const char* key; ///< the settings key
     const char* label;
     const char* help;
     std::span<const Choice> choices;
-    bool session_only = false; ///< F10 / Options only: never read from or written to alienation.ini
+    bool session_only = false; ///< F10 / Options only: never read from or written to the profile
 
     bool toggle() const { return choices.data() == kOffOn; }
 };

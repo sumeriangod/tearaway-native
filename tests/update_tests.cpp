@@ -598,7 +598,7 @@ void TestPackagingNames() {
   CHECK(config.find("TearawayNative-v\" + version.CoreString() + \"-x86_64.AppImage.sha256") !=
         std::string::npos);
   CHECK(windows_package.find("TearawayNative-v$version-windows-x64") != std::string::npos);
-  CHECK(windows_package.find("trg-updater.exe") != std::string::npos);
+  CHECK(windows_package.find("trg-updater.exe") == std::string::npos);
   CHECK(windows_package.find("project\\(tearaway_unfolded VERSION") != std::string::npos);
   CHECK(linux_package.find("TearawayNative-v$version-x86_64") != std::string::npos);
   CHECK(linux_package.find("project\\(tearaway_unfolded VERSION") != std::string::npos);

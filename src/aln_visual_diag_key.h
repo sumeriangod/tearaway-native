@@ -1,4 +1,4 @@
-/* The keyboard key that turns Visual Diagnostics On and Off during gameplay: alienation.ini `visual_diagnostics_key`,
+/* The keyboard key that turns Visual Diagnostics On and Off during gameplay: profile `visual_diagnostics_key`,
  * chosen on the launcher's Controls page, read once at game start. A missing or unknown value is F3. Shared by the
  * launcher, the video core's settings reader and the overlay. */
 #ifndef ALN_VISUAL_DIAG_KEY_H
@@ -18,7 +18,7 @@
 #define ALN_PAD_RECORD_SCANCODE SDL_SCANCODE_F9
 
 typedef struct {
-    const char *key;   /* the alienation.ini value, as aln_key_name writes the key */
+    const char *key;   /* the profile value, as aln_key_name writes the key */
     const char *label; /* the launcher's choice */
     int scancode;      /* 0 for Off */
 } AlnVisualDiagKey;

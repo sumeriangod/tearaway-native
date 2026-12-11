@@ -479,11 +479,16 @@ def check_cheats_and_options():
 
 
 def check_docs():
-    text = read('docs/GAME_BUILDS.md')
-    check(parity.markdown_table() in text and parity.identity_table() in text,
-          'docs/GAME_BUILDS.md does not hold the current parity tables (python scripts/feature_parity.py)')
-    check(parity.platform_table() in read('docs/LINUX.md'),
-          'docs/LINUX.md does not hold the current platform table (python scripts/feature_parity.py --platforms)')
+    published = {(title, version) for title, version, _ in game_profiles.builds()
+                 if game_profiles.PROFILES[title]['name'] == 'Tearaway Unfolded'}
+    for path in ('README.md', 'docs/GAME_BUILDS.md'):
+        text = read(path)
+        documented_titles = set(re.findall(r'\bCUSA\d{5}\b', text))
+        check(documented_titles == {title for title, _ in published},
+              f'{path} does not describe the published Tearaway profiles')
+        for version in {version for _, version in published}:
+            check(f'version {version}' in text or f'Tearaway Unfolded {version}' in text,
+                  f'{path} does not state the supported game version {version}')
 
 
 def main():

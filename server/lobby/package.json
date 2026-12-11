@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Alienation PC port: online lobby (players meet here; game traffic is peer-to-peer)",
+  "description": "Development lobby with peer-to-peer coordination and relay support",
   "license": "GPL-2.0-only",
   "engines": {
     "node": ">=22.13"

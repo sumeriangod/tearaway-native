@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Xbox prompt glyph masks for Alienation's font atlases."""
+"""Build the Xbox prompt glyph masks for the game font atlases."""
 from __future__ import annotations
 
 import math

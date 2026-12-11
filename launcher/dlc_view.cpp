@@ -36,12 +36,6 @@ const char* DlcRowView::StateLabel() const {
 }
 
 std::string DlcDisplayName(std::string_view friendly_name) {
-    constexpr std::string_view kPrefix = "ALIENATION ";
-    if (friendly_name.size() > kPrefix.size() &&
-        std::equal(kPrefix.begin(), kPrefix.end(), friendly_name.begin(),
-                   [](char a, char b) { return std::toupper(static_cast<unsigned char>(b)) == a; })) {
-        friendly_name.remove_prefix(kPrefix.size());
-    }
     while (!friendly_name.empty() && friendly_name.front() == ' ') {
         friendly_name.remove_prefix(1);
     }

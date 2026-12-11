@@ -1,4 +1,4 @@
-// Online play for this process: the launcher's Online play setting (alienation.ini, ALN_* overrides), the profile's online
+// Online play for this process: the launcher's Online play setting (profile settings, ALN_* overrides), the profile's online
 // identity and the game build. With it on, runtime_np.c signs the initial user in, and this layer answers Matching2, NP
 // sessions (NpWebApi), the Invitation dialog and the P2P socket; with it off every import keeps its offline behaviour
 // (runtime_services.c).

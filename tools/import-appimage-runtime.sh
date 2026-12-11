@@ -9,7 +9,7 @@ sha256=${1:?usage: tools/import-appimage-runtime.sh SHA256 TARGET}
 target=${2:?usage: tools/import-appimage-runtime.sh SHA256 TARGET}
 [[ $sha256 =~ ^[0-9a-f]{64}$ ]] || { echo "ERROR: not a SHA-256: $sha256" >&2; exit 2; }
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
-for candidate in "$cache/alienation-pc-build/build/appimage/runtime-aln-x86_64" \
+for candidate in "$cache/tearaway-native-build/build/appimage/runtime-aln-x86_64" \
                  "$cache/13-sentinels-aegis-rim-pc-build/build/appimage/runtime-x86_64" \
                  "$cache/dragons-crown-pro-pc-build/build/appimage/runtime-dcp-x86_64" \
                  "$cache/odin-sphere-leifthrasir-pc-build/build/appimage/runtime-osl-x86_64"; do

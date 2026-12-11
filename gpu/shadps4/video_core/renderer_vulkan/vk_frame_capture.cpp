@@ -273,7 +273,7 @@ void FrameCapture::Dispatch(u64 cs_hash, u32 x, u32 y, u32 z) {
 }
 
 void FrameCapture::Buffer(u64 stage_hash, u32 slot, VAddr address, const void* data, u64 size) {
-    // tw: callers check IsValidGpuMapping, which in alienation only checks the 40-bit limit: a ring binding at
+    // tw: callers check IsValidGpuMapping, which here only checks the 40-bit limit: a ring binding at
     // address 0 reached here and the dump read address 0 (Tearaway, compute dispatch).
     const u64 bytes = data != nullptr ? std::min<u64>(size, 1024) & ~u64(3) : 0;
     std::string out = std::format("  buffer stage {:016x} slot {} at {:#x} size {}:", stage_hash,

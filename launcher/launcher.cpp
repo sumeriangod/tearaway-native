@@ -96,7 +96,7 @@ constexpr double kPlayFeedbackSeconds = 0.4;
 constexpr char kInstallUpdateTitle[] = "Select your Tearaway Unfolded update package";
 constexpr char kInstallDlcTitle[] = "Select your Tearaway Unfolded DLC package";
 constexpr char kInstallDlcFolderTitle[] = "Select folder containing Tearaway Unfolded DLC packages";
-const std::string kPortUrl = std::string("https://") + kPortRepository;
+constexpr char kRuntimeAuthorUrl[] = "https://github.com/saulob";
 
 ImGuiKey ImGuiKeyOf(int scancode) {
     const SDL_Keycode keycode = SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(scancode), SDL_KMOD_NONE, false);
@@ -2002,7 +2002,7 @@ private:
                       SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
                       SDL_VERSIONNUM_MICRO(SDL_GetVersion()), IMGUI_VERSION, ALN_TRG_LAUNCHER_VERSION);
         ui.Info("Libraries", libraries);
-        ui.Link("Original PC runtime by saulob", kPortUrl);
+        ui.Link("Original PC runtime by saulob", kRuntimeAuthorUrl);
     }
 
     void OpenLogsFolder() {

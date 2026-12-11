@@ -160,7 +160,7 @@ extern "C" void aln_script_stream_install(const char *app0, const char *build_ke
                   "Options and Select Campaign rows added (" + std::to_string(g_storage.zsize) + " of " +
                       std::to_string(capacity) + " bytes, " + std::to_string(elapsed) + " ms)");
     if (applied & ALN_SCRIPT_ONLINE_STATUS)
-        SetDetail(out->online_status, sizeof(out->online_status), "the network status box shows Alienation PC's online state");
+        SetDetail(out->online_status, sizeof(out->online_status), "the network status box shows the port's online state");
     if (applied & ALN_SCRIPT_CHEATS)
         SetDetail(out->cheats, sizeof(out->cheats), "player script sites verified and trapped");
     if (applied & ALN_SCRIPT_STORE_SHORTCUT)

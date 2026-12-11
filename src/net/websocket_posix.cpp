@@ -288,7 +288,7 @@ std::unique_ptr<WebSocket> WebSocket::connect(const std::string& url, int timeou
     const std::string request = "GET " + parts.path + " HTTP/1.1\r\nHost: " + parts.host +
                                 (default_port ? "" : ":" + std::to_string(parts.port)) +
                                 "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key +
-                                "\r\nSec-WebSocket-Version: 13\r\nUser-Agent: AlienationPC\r\n\r\n";
+                                "\r\nSec-WebSocket-Version: 13\r\nUser-Agent: TearawayNative\r\n\r\n";
     if (!socket->Write(request.data(), request.size())) {
         if (error) *error = "the lobby closed the connection";
         return nullptr;

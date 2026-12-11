@@ -11,7 +11,7 @@
 
 namespace AlnFramePacing {
 
-// The values alienation.ini stores; 0 is Unlimited.
+// The values the profile stores; 0 is Unlimited.
 inline constexpr std::array kFrameRateModes{30, 60, 90, 120, 144, 165, 240, 0};
 
 // The ceiling of the repeat cadence when the setting is Unlimited and nothing else bounds it.

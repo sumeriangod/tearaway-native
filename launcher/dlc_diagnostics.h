@@ -13,8 +13,8 @@ namespace aln {
 
 class Package;
 
-inline constexpr char kDlcDiagnosticsBegin[] = "ALIENATION DLC DIAGNOSTICS BEGIN";
-inline constexpr char kDlcDiagnosticsEnd[] = "ALIENATION DLC DIAGNOSTICS END";
+inline constexpr char kDlcDiagnosticsBegin[] = "DLC DIAGNOSTICS BEGIN";
+inline constexpr char kDlcDiagnosticsEnd[] = "DLC DIAGNOSTICS END";
 
 struct ActiveGameContext {
     std::string title_id;

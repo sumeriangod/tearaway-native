@@ -15,7 +15,7 @@
 namespace aln::net::upnp {
 namespace {
 
-constexpr char kDescription[] = "Alienation";
+constexpr char kDescription[] = "Tearaway Native";
 constexpr uint32_t kLeaseSeconds = 3600;
 
 struct Gateway {

@@ -1,4 +1,4 @@
-/* The network status box (AN.Menu.Network) shows Alienation PC's online state. The machine paints its text only from some
+/* The network status box (AN.Menu.Network) shows the port's online state. The machine paints its text only from some
  * of its states and clears or hides it on several paths, while its dot is updated on every tick: the patch makes that
  * tick own the text. While the dot exists it repaints through the machine's own helper whenever the text box or its
  * tag is gone or the state changed (the state asked from server_request_auth_code with a magic argument); without the

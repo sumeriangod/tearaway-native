@@ -1,4 +1,4 @@
-// The Online page's settings in alienation.ini, read the same way by the launcher and the game.
+// The Online page's profile settings, read the same way by the launcher and the game.
 #pragma once
 
 #include <filesystem>

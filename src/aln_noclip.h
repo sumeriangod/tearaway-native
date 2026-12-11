@@ -40,7 +40,7 @@ inline constexpr float kFollowMin = 0.02f;
 inline constexpr float kOnSurface = 0.1f;        // the held height this close to the ground under it: standing on it
 inline constexpr float kHeldSpot = 0.5f;         // the body this close to a placement on ground: that spot holds it
 // The body is read a physics step after each placement. With nothing under it, it ends that step a steady distance under
-// the placed height (alienation_235: 0.50 rising to 0.58, never more), which the next placement undoes; a fall is the body
+// the placed height (0.50 rising to 0.58 in the recorded case), which the next placement undoes; a fall is the body
 // getting further under from one frame to the next.
 inline constexpr float kSagLimit = 0.5f;         // the body this far under the held height after the physics step
 inline constexpr int64_t kSagPersistMs = 500;    // ... watched for this long

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adapt the licensed Xbox Series X SVG to Alienation's dark, light-outline controller style."""
+"""Adapt the licensed Xbox Series X SVG with a dark fill and light outlines."""
 from __future__ import annotations
 
 import argparse
@@ -71,7 +71,7 @@ def main():
     parser.add_argument("--source", default=str(ROOT / "assets" / "source" / "controller" /
                                                    "xbox-series-x-black.svg"))
     parser.add_argument("--target", default=str(ROOT / "assets" / "source" / "controller" /
-                                                   "xbox-series-x-black-alienation.svg"))
+                                                   "xbox-series-x-black-outline.svg"))
     args = parser.parse_args()
     adapt(Path(args.source), Path(args.target))
     print("wrote", args.target)

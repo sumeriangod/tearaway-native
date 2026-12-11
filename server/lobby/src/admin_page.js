@@ -7,13 +7,13 @@ export const ADMIN_HTML = String.raw`<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<title>Alienation Online Admin</title>
+<title>Lobby administration</title>
 <link rel="stylesheet" href="/admin/app.css">
 </head>
 <body>
 <header id="top" class="top">
   <div class="top-bar">
-    <h1>Alienation PC · Online Admin</h1>
+    <h1>Lobby administration</h1>
     <div id="session" class="session" hidden>
       <button id="menu-button" type="button" class="icon-button" aria-label="Dashboard session menu" aria-haspopup="true" aria-expanded="false" aria-controls="session-menu"><span class="bars" aria-hidden="true"></span></button>
       <div id="session-menu" class="menu" role="menu" aria-label="Dashboard session" hidden>
@@ -1091,7 +1091,7 @@ export const ADMIN_JS = String.raw`(function () {
     fixed: ['Fixed', 'The problem has been corrected.'],
     cannot_reproduce: ['Cannot reproduce', 'The problem could not be reproduced with the available information.'],
     duplicate: ['Duplicate', 'The same problem is already tracked by another report.'],
-    not_a_bug: ['Not a bug', 'The reported behavior is expected or is not an Alienation PC bug.'],
+    not_a_bug: ['Not a bug', 'The reported behavior matches the expected behavior.'],
     closed: ['Closed', 'The report was intentionally finished without a specific fix or another more precise status. It does not mean Fixed.']
   };
 

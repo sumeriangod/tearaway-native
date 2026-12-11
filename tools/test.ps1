@@ -285,7 +285,7 @@ Add-Suite $s 'script' 'tests\release_inputs_tests.ps1' 'reviewed AppImage runtim
 
 $s = 'RecompLauncher'
 Add-Suite $s 'exe' 'aln-recomplauncher-tests' 'ALN-ISSUE15: data folder from RECOMPLAUNCHER_DATA (validated, refused when unusable, native folders unchanged without it), headless setup through the production installer (base, complete package, optional update, extracted folder, ALN-R8P4L: an inactive complete package activated by the update step, refusals, failure and cancellation keep the installed game, nothing in the release folder), settings round trip, built-in updater off under RecompLauncher; ALN-FPS-UI: the manifest''s Frame rate choices store both keys exactly as the launcher does, and RecompLauncher''s reading of older files (a missing key from the manifest defaults) picks the choice the launcher shows, or Custom in both'
-Add-Suite $s 'python' 'tests\recomplauncher_manifest_tests.py' 'RecompLauncher schema, programs, setup, Play and tearaway.ini settings for Tearaway Unfolded. Presentation rate matches the in-game and launcher choices and only writes frame_rate; save allowlist, requirements, Windows ZIP and AppImage placement (always, the repository copy); K7R2M: the v0.1.0/v0.1.1 updaters (git tags) refuse only the manifest of the release ZIP, in staging, and v0.2.0 accepts it'
+Add-Suite $s 'python' 'tests\recomplauncher_manifest_tests.py' 'RecompLauncher schema, setup, Play, settings, save allowlist and requirements. The Windows ZIP and AppImage carry the repository manifest. Archive staging accepts the release manifest and protects player files.'
 
 if ($Release) {
     $s = 'Release artifacts'

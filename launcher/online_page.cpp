@@ -30,8 +30,8 @@ const char* kTestHelp = "Checks that you can reach the online service and that o
                         "seconds.";
 const char* kUnreachable = "Cannot reach the online service right now. Run the Connection test for details.";
 const char* kLobbyHiddenHelp =
-    "Enable this option to let other Alienation players see your Online name and send you a friend request.";
-const char* kLobbyShownHelp = "Other Alienation players can see your Online name and send you a friend request.";
+    "Enable this option to let other players see your Online name and send you a friend request.";
+const char* kLobbyShownHelp = "Other players can see your Online name and send you a friend request.";
 const char* kLobbyEmpty = "No players are currently visible in the Lobby.";
 constexpr float kLobbyListMinHeight = 180.0f;
 

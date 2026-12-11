@@ -54,7 +54,7 @@ struct Values {
     std::atomic<bool> show_fps_title{false}, show_resolution_title{false};
     // Read once at start by the loader: skips the intro video.
     std::atomic<bool> skip_intro{false};
-    // Read once at start: render_resolution and aspect_ratio as alienation.ini names them (Load() only).
+    // Read once at start: render_resolution and aspect_ratio as named in the profile (Load() only).
     std::string render_resolution{"native"}, aspect_ratio{"16:9"};
     int render_scale = 100; ///< scene raster percentage, read at startup
     // What the running game build and renderer support.

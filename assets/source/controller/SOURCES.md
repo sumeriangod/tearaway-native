@@ -7,13 +7,13 @@
 - Author: Al. Lopez
 - License: MIT, Copyright (c) 2024 Al. Lopez. See `LICENSE-Gamepad-Asset-Pack.txt`.
 
-`xbox-series-x-black-alienation.svg` is the Alienation adaptation used for the controller
+`xbox-series-x-black-outline.svg` is the adapted source for the controller
 illustration. It gives the body a dark fill, the outlines a light fill and drops the author's
-local export paths. `xbox-series-x-black-alienation.png` is the 1024x512 runtime derivative
+local export paths. `xbox-series-x-black-outline.png` is the 1024x512 runtime derivative
 that the menu screens draw.
 
 The upstream README notes that parts of the pack are based on official controller graphics. The
-SVG is used here under the repository's MIT terms and is not presented as original Alienation art.
+SVG is used here under the repository's MIT terms.
 
 Rasterizer: `tools/prompts/svg_raster.c` (nanosvg, zlib licence).
 

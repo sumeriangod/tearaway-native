@@ -58,7 +58,7 @@ constexpr const char* kHashedFiles[] = {"sce_sys/param.sfo", "sce_discmap.plt", 
 constexpr const char* kSizedFiles[] = {"stream.dat", "audio.pck", "video/intro.mp4", "video/loading.mp4", "video/splash.mp4",
                                        "video/splash_SIE.mp4", "video/title.mp4"};
 constexpr const char* kPlayerRigs[] = {"Havok/Player_Biosuit/", "Havok/Player_Ninja/", "Havok/Player_Tank/"};
-constexpr const char* kKnownTitles[] = {"CUSA04181"}; // the USA release: Alienation, never supported
+constexpr const char* kKnownTitles[] = {"CUSA04181"}; // Unsupported USA build of the legacy title.
 
 std::string Lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -516,16 +516,16 @@ Evidence Classify(const Metadata& meta, const SourceListing& listing, const Walk
         std::any_of(std::begin(kKnownTitles), std::end(kKnownTitles), [&](const char* id) { return meta.title_id == id; });
     e.known_title = e.known_title || reference_title;
     if (e.title_names) {
-        e.lines.push_back("TITLE names Alienation");
+        e.lines.push_back("TITLE matches the legacy title");
     }
     if (e.content_names) {
-        e.lines.push_back("CONTENT_ID label " + LogSafe(ContentLabel(meta.content_id), 20) + " names Alienation");
+        e.lines.push_back("CONTENT_ID label " + LogSafe(ContentLabel(meta.content_id), 20) + " matches the legacy title");
     }
     if (e.exact_known) {
         e.lines.push_back("TITLE_ID and CONTENT_ID are a supported build's");
     } else if (e.known_title) {
         e.lines.push_back("TITLE_ID " + LogSafe(meta.title_id, 12) +
-                          (reference_title ? " is the USA Alienation release (never supported)" : " is a supported Alienation title"));
+                          (reference_title ? " identifies the unsupported USA build of the legacy title" : " matches a known build of the legacy title"));
     }
     std::set<std::string> present;
     size_t navmeshes = 0;
@@ -560,7 +560,7 @@ Evidence Classify(const Metadata& meta, const SourceListing& listing, const Walk
         e.lines.push_back("an update (CATEGORY gp) carrying eboot.bin");
     }
     if (e.lines.empty()) {
-        e.lines.push_back("nothing names Alienation: neither param.sfo nor the files");
+        e.lines.push_back("no legacy title markers in param.sfo or the game files");
     }
     return e;
 }
@@ -1266,8 +1266,8 @@ void DescribeVerdicts(Report& r, const std::vector<Feature>& mapped) {
 const char* SourceClassName(SourceClass classification) {
     switch (classification) {
     case SourceClass::kTearaway: return "Tearaway Unfolded identified";
-    case SourceClass::kAlienation: return "Alienation identified";
-    case SourceClass::kProbableAlienation: return "probably Alienation, incomplete evidence";
+    case SourceClass::kLegacyGame: return "legacy game identified";
+    case SourceClass::kProbableLegacyGame: return "probable legacy game, incomplete evidence";
     case SourceClass::kOtherGame: return "another game";
     case SourceClass::kInvalid: return "invalid or damaged source";
     case SourceClass::kNotAnalyzable: return "source not analyzable";
@@ -1333,11 +1333,11 @@ BuildDiagnosis DiagnoseUnsupportedBuild(const DiagnosisRequest& request) {
     const Evidence evidence = Classify(meta, listing, walk, request.builds);
     result.evidence = evidence.lines;
     if (evidence.Identified()) {
-        result.classification = SourceClass::kAlienation;
+        result.classification = SourceClass::kLegacyGame;
     } else if (!request.source && evidence.Metadata() >= 1) {
         result.classification = SourceClass::kNotAnalyzable;
     } else if (evidence.Probable()) {
-        result.classification = SourceClass::kProbableAlienation;
+        result.classification = SourceClass::kProbableLegacyGame;
     } else {
         result.classification = meta.parsed ? SourceClass::kOtherGame : SourceClass::kInvalid;
         return result;
@@ -1346,17 +1346,17 @@ BuildDiagnosis DiagnoseUnsupportedBuild(const DiagnosisRequest& request) {
     Report r;
     DescribeSource(r, request, meta, listing);
     DescribeIdentity(r, request.sfo, meta, result.classification, evidence);
-    const bool full = result.classification == SourceClass::kAlienation;
+    const bool full = result.classification == SourceClass::kLegacyGame;
     Mapping mapping = full ? MapExecutable(request.source, meta.category == "gp") : Mapping{};
     mapping.input.layout = &mapping.eboot_layout;
     if (!full) {
-        mapping.eboot_absent = "not analyzed: the selection is not identified as Alienation";
+        mapping.eboot_absent = "analysis requires a confirmed legacy game build";
     }
     DescribeKnownBuilds(r, meta, mapping, request.builds);
     DescribePackageKind(r, request, meta, listing);
     std::vector<Feature> mapped;
     std::optional<features::BytecodeInput> bytecode;
-    std::string bytecode_why = "not analyzed: the selection is not identified as Alienation";
+    std::string bytecode_why = "analysis requires a confirmed legacy game build";
     if (full) {
         DescribeFiles(r, request.source, listing, meta, request.builds);
         DescribeExecutable(r, mapping);
@@ -1398,7 +1398,7 @@ BuildDiagnosis DiagnoseUnsupportedBuild(const DiagnosisRequest& request) {
     r.Section("13. Missing information");
     std::vector<std::string> needed;
     if (!full) {
-        needed.push_back("evidence that this is Alienation: an extracted folder or a decrypted (fake) package with its "
+        needed.push_back("evidence of the legacy title from an extracted folder or a decrypted (fake) package with its "
                          "eboot.bin, stream.dat and game data");
     }
     if (full && !mapping.eboot_present) {

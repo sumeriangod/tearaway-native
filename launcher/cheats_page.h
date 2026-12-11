@@ -1,4 +1,4 @@
-// The launcher's Cheats page rows: the saved cheats bound to alienation.ini, the session-only ones to this launcher.
+// The launcher's Cheats page rows: the saved cheats bound to the profile settings file, the session-only ones to this launcher.
 #pragma once
 
 #include <cstdint>

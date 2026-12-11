@@ -131,8 +131,8 @@ static ABI int32_t disable_music_player(void) { return 0; }
 static ABI int32_t reenable_music_player(void) { return 0; }
 static ABI int32_t launch_browser(void) { note("SystemService: web browser request ignored (offline)"); return 0; }
 #define LOAD_EXEC_EXIT 30
-/* The PS4 replaces the process with another executable of the package. Alienation has only
- * the one, so the request ends the process with LOAD_EXEC_EXIT. */
+/* The PS4 can replace its process with another executable in the package. This stub uses
+ * LOAD_EXEC_EXIT so the host can handle the request. */
 static ABI __attribute__((noreturn)) void load_exec(const char *path, char *const *argv) {
     (void)argv;
     char host[4096]="";

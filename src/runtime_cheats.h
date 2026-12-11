@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-/* The effective Online Play setting (alienation.ini and ALN_ONLINE): on locks every cheat Off for the whole process.
+/* The effective Online Play setting (profile settings and ALN_ONLINE): on locks every cheat Off for the whole process.
  * Called before runtime_cheats_start; turning it on also drops whatever is already set. */
 void runtime_cheats_set_online(int online);
 int runtime_cheats_online_locked(void);

@@ -20,9 +20,9 @@ PLACEMENT = (42, 5, 981, 506)
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", default=str(ROOT / "assets" / "source" / "controller" /
-                                                   "xbox-series-x-black-alienation.svg"))
+                                                   "xbox-series-x-black-outline.svg"))
     parser.add_argument("--target", default=str(ROOT / "assets" / "source" / "controller" /
-                                                   "xbox-series-x-black-alienation.png"))
+                                                   "xbox-series-x-black-outline.png"))
     parser.add_argument("--rasterizer", default=str(ROOT / "tools" / "prompts" / "svg_raster"))
     parser.add_argument("--width", type=int, default=2048)
     args = parser.parse_args()

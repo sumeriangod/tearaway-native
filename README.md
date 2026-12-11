@@ -30,7 +30,7 @@ You need Windows 10 version 1903 or later, an x64 CPU with AVX and LZCNT, and a 
 | Europe 1.04 (CUSA00562) | Complete PKG or complete extracted game folder |
 | USA 1.04 (CUSA01607) | Complete extracted game folder |
 
-An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With both versions installed, select the active one on the **Play** page.
+An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With both versions installed, select the active one on the **Play** page. [Supported copies](docs/GAME_BUILDS.md)
 
 The ZIP includes `recomplauncher.json`. RecompLauncher accepts the same inputs and keeps setup files, settings, and saves in its assigned data folder. [RecompLauncher integration](docs/release.md#recomplauncher)
 
@@ -72,7 +72,7 @@ In `tearaway.ini`, `upscaler` uses `fsr3` for FSR 3.1 and `dlss`, `dlss_balanced
 
 - The EU and USA releases use `CUSA00562` and `CUSA01607` save folders in the selected profile. **About → Save backups** can back up or restore `savedata` while the game is closed. Restoring first backs up the current saves.
 - Choose the language under **Gameplay → Game language**. The USA release keeps its own language setting and offers US English, Canadian French, Latin American Spanish, and Brazilian Portuguese.
-- The **DLC** page imports the three extracted CUSA01607 add-ons for the active version. Add-ons load on the next game launch.
+- The **DLC** page imports the three extracted CUSA01607 add-ons for the active version. Add-ons load on the next game launch. [Importing add-ons](docs/DLC.md)
 - **Trophies** shows the 35 trophies shared by both releases. The catalog follows the game language in Italian or English, with English as the fallback. Unlocks are shown in-game and recorded locally. A trophy key is optional and lets the launcher read the original text from the game's package.
 
 ## Troubleshooting
@@ -101,7 +101,7 @@ To build the DLSS bridge for development, run `.\tools\build-dlss.ps1 -SdkRoot <
 
 ## Credits
 
-- Original PC runtime by saulob. [Alienation PC](https://github.com/saulob/alienation-pc)
+- Original PC runtime by [saulob](https://github.com/saulob).
 - The Vulkan renderer derives from [shadPS4](https://github.com/shadps4-emu/shadPS4).
 - [The Last Guardian Definitive](https://github.com/tabnul/the-last-guardian-definitive/blob/master/port/docs/upscaling.md) provided a reference for temporal upscaling.
 

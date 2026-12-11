@@ -219,7 +219,6 @@ foreach(asset header-art.png sponsor-heart.png)
 endforeach()
 add_custom_target(aln_launcher_assets DEPENDS ${ALN_LAUNCHER_ASSET_COPIES})
 add_dependencies(tearaway aln_launcher_assets)
-add_custom_target(alienation DEPENDS tearaway) # existing development checkouts
 
 if (WIN32)
     # GUI-subsystem processes start with closed standard streams; the log must still work. Not part of the default build.

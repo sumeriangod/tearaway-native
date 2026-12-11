@@ -129,13 +129,13 @@ check('#include "controller_prompts.h"' in data[:200], "the generated data does 
 
 source = ROOT / "assets" / "source" / "controller"
 svg = source / "xbox-series-x-black.svg"
-derivative = source / "xbox-series-x-black-alienation.svg"
+derivative = source / "xbox-series-x-black-outline.svg"
 license_text = (source / "LICENSE-Gamepad-Asset-Pack.txt").read_text(encoding="utf-8")
 third_party = read("packaging/licenses/THIRD-PARTY-LICENSES.txt")
 check(svg.exists() and "viewBox" in svg.read_text(encoding="utf-8"), "the licensed SVG source is missing")
 check("MIT License" in license_text and "Al. Lopez" in license_text, "the upstream MIT notice is missing")
 check(derivative.exists(), "the Alienation SVG adaptation is missing")
-check((source / "xbox-series-x-black-alienation.png").exists(),
+check((source / "xbox-series-x-black-outline.png").exists(),
       "the 1024x512 controller derivative is missing")
 if derivative.exists():
     adapted = derivative.read_text(encoding="utf-8")
@@ -147,7 +147,7 @@ check("Xbox Series X Controller VSCView Black.svg" in third_party,
       "the third-party licence file does not name the Xbox Series X source")
 check("SVG_CONTROLLER" in generator and "svg_controller_images" in generator,
       "the controller art is not generated from the SVG derivative")
-check("xbox-series-x-black-alienation.png" in generator,
+check("xbox-series-x-black-outline.png" in generator,
       "the generator does not use the Xbox Series X illustration")
 check("controller_glow" not in generator,
       "the generator still replaces the game's own glow texture")

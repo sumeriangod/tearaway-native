@@ -1,4 +1,4 @@
-// Online settings as the game and the launcher use them: alienation.ini values (launcher/online_settings.h) with the ALN_*
+// Online settings as the game and the launcher use them: profile values (launcher/online_settings.h) with the ALN_*
 // environment overrides of docs/ONLINE.md applied on top.
 #pragma once
 

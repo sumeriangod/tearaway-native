@@ -76,7 +76,7 @@ const AlnPromptGlyphAtlas *AlnPromptGlyphAtlases(size_t *count);
 int AlnPromptPatchFits(const AlnControllerPromptPatch *patch, uint64_t stream_size);
 int AlnScenePatchFits(const AlnControllerScenePatch *patch, uint64_t stream_size);
 
-// The style saved in alienation.ini; PlayStation when the file has no usable value.
+// The style saved in the profile settings; PlayStation when the file has no usable value.
 int aln_controller_prompts_style(const char *settings_file);
 // Serves the Xbox resources over /app0/stream.dat when the saved style is Xbox. The archive is only read.
 int aln_controller_prompts_install(const char *settings_file, const char *app0, const char *build_key, char *detail,

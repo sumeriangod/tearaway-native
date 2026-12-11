@@ -1,9 +1,9 @@
 """Import inventory of a prepared image, for planning only.
 
 Sources: build/image/<ver>/image.json (written by prepare_image.py) and the output of
-`alienation --check-imports` (the runtime's own answer to "which imports can you bind").
+`tearaway --check-imports` (the runtime's own answer to "which imports can you bind").
 
-Usage: python scripts/import_inventory.py [--version CUSA00062-1.00] [--check-log FILE]
+Usage: python scripts/import_inventory.py [--version CUSA00562-1.04] [--check-log FILE]
            [--reference NAME=import_names.inc ...] [--source NAME=DIR ...]
 Without --check-log the loader found under build/cmake is run with --check-imports; no game code executes.
 Writes build/image/<ver>/imports.json.
@@ -26,7 +26,9 @@ def library(scoped):
 
 
 def run_check(version):
-    loader = next(iter(sorted((ROOT / 'build' / 'cmake').glob('*/bin/alienation.exe'), key=lambda p: p.stat().st_mtime, reverse=True)), None)
+    executable = 'tearaway.exe' if sys.platform == 'win32' else 'tearaway'
+    candidates = (ROOT / 'build' / 'cmake').glob(f'*/bin/{executable}')
+    loader = max(candidates, key=lambda path: path.stat().st_mtime, default=None)
     image = ROOT / 'build' / 'image' / version
     if not loader or not (image / 'boot.bin').is_file():
         sys.exit('No loader or boot image: run tools/build.ps1 and tools/prepare-game.ps1, or pass --check-log')

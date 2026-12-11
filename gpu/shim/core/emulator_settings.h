@@ -1,4 +1,4 @@
-// shadPS4's emulator settings as the video core uses them: fixed for Alienation. Only developer
+// shadPS4's emulator settings as the video core uses them: fixed for this port. Only developer
 // diagnostics that do not change the rendering are read from the environment (docs/GRAPHICS.md).
 #pragma once
 #include <cstdlib>

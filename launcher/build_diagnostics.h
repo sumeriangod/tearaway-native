@@ -1,4 +1,4 @@
-// Diagnostics for an Alienation build the port does not support: the selection is identified, refused, and what is
+// Diagnostics for an unsupported legacy game build: the selection is identified, refused, and what is
 // needed to start supporting it is written to the log as one delimited block. Strictly read-only: nothing is unpacked,
 // installed, mapped for execution, patched or run, and a result never makes a build supported.
 #pragma once
@@ -19,8 +19,8 @@ namespace aln {
 class Package;
 struct GameBuild;
 
-inline constexpr char kBuildDiagnosticsBegin[] = "UNSUPPORTED ALIENATION BUILD DIAGNOSTICS BEGIN";
-inline constexpr char kBuildDiagnosticsEnd[] = "UNSUPPORTED ALIENATION BUILD DIAGNOSTICS END";
+inline constexpr char kBuildDiagnosticsBegin[] = "UNSUPPORTED GAME BUILD DIAGNOSTICS BEGIN";
+inline constexpr char kBuildDiagnosticsEnd[] = "UNSUPPORTED GAME BUILD DIAGNOSTICS END";
 // Bug Report sends the last kMostLogBytes of a log: the block stays well below it so the lines the launcher writes
 // after it cannot push its beginning out.
 inline constexpr size_t kBuildDiagnosticsBytes = 32 * 1024;
@@ -70,7 +70,7 @@ struct PackageFacts {
     std::string inner_problem;
 };
 
-enum class SourceClass { kTearaway, kAlienation, kProbableAlienation, kOtherGame, kInvalid, kNotAnalyzable };
+enum class SourceClass { kTearaway, kLegacyGame, kProbableLegacyGame, kOtherGame, kInvalid, kNotAnalyzable };
 const char* SourceClassName(SourceClass classification);
 
 struct DiagnosisRequest {

@@ -244,7 +244,7 @@ if ((test)); then
     venv_python=${ALN_TEST_PYTHON:-$root/.venv/bin/python}
     # A checkout on a Windows drive has no .venv; packaging/linux/test-deps.sh builds it in the WSL mirror instead.
     if [[ -z ${ALN_TEST_PYTHON:-} && ! -x $venv_python ]]; then
-        venv_python=${ALN_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/alienation-pc-build}/.venv/bin/python
+        venv_python=${ALN_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tearaway-native-build}/.venv/bin/python
     fi
     if [[ ! -x $venv_python ]]; then
         for t in "${python_tests[@]}" "$prompt_test"; do missing "$t" 'the project .venv: python3 -m venv .venv && .venv/bin/pip install cryptography pillow numpy'; done

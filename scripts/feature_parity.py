@@ -286,8 +286,8 @@ PLATFORM_FEATURES = {
     'Bug Report and the logs folder': (_S, _E, _E, 'Bug reports', 'Explorer; Linux: xdg-open'),
     'Built-in updater': (_S, _S, _S, ALL_BUILDS, 'Windows: the ZIP through trg-updater.exe; Linux: the AppImage file is '
                          'replaced beside itself and restarted'),
-    'Data folder': (_S, _E, _E, ALL_BUILDS, 'beside alienation.exe; Linux: beside the AppImage file, or '
-                    '$XDG_DATA_HOME/AlienationPC when that folder is read-only; never inside the AppImage'),
+    'Data folder': (_S, _E, _E, ALL_BUILDS, 'beside tearaway.exe; Linux: beside the AppImage file, or '
+                    '$XDG_DATA_HOME/TearawayUnfolded when that folder is read-only; never inside the AppImage'),
     'Allow overlay programs': (_S, _U, _U, ALL_BUILDS, 'Linux overlays are Vulkan layers or LD_PRELOAD libraries that '
                                'attach to the game process as it is'),
 }

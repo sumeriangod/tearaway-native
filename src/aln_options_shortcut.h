@@ -1,4 +1,4 @@
-/* The controller shortcut that opens and closes the in-game Options menu: alienation.ini `controller_options_menu`,
+/* The controller shortcut that opens and closes the in-game Options menu: profile `controller_options_menu`,
  * chosen in the launcher, read once at game start. F1 always works; Off leaves every controller button to the game.
  * Shared by the launcher, the video core's settings reader, the overlay and runtime_pad.c. */
 #ifndef ALN_OPTIONS_SHORTCUT_H
@@ -22,7 +22,7 @@ enum {
 };
 
 typedef struct {
-    const char *key;     /* the alienation.ini value */
+    const char *key;     /* the profile value */
     const char *label;   /* the launcher's choice */
     const char *buttons_text; /* the in-game Controls page; NULL for Off */
     uint32_t buttons;    /* bit N: SDL_GamepadButton N */
@@ -46,7 +46,7 @@ static inline const AlnOptionsShortcut *aln_options_shortcut(int index) {
     return &shortcuts[index >= 0 && index < ALN_OPTIONS_SHORTCUT_COUNT ? index : ALN_OPTIONS_SHORTCUT_DEFAULT];
 }
 
-/* The index of an alienation.ini value, or -1 for anything else. */
+/* The index of an profile value, or -1 for anything else. */
 static inline int aln_options_shortcut_from_key(const char *key) {
     for (int i = 0; key && i < ALN_OPTIONS_SHORTCUT_COUNT; ++i) {
         if (!strcmp(key, aln_options_shortcut(i)->key)) return i;

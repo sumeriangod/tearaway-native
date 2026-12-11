@@ -1,4 +1,4 @@
-/* Tearaway Unfolded: the imports alienation-pc does not answer, kept in one file so upstream changes merge cleanly.
+/* Tearaway Unfolded: the imports specific to this game, kept in one file so upstream changes merge cleanly.
  * Devices the PC has no stand-in for (PlayStation Camera, PS App second screen, web browser) report that nothing is
  * connected or that the user cancelled; network calls stay offline like the rest of the runtime. */
 #define _GNU_SOURCE

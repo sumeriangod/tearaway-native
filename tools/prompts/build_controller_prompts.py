@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Alienation's Xbox controller prompt assets from the game's own controller textures.
+"""Build Xbox controller prompt assets from the game's controller textures.
 
 The controller illustration uses the licensed Gamepad Asset Pack SVG derivative in
 assets/source/controller; its source and licence are recorded there.
@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FONT = ROOT / "gpu" / "third_party" / "fonts" / "DejaVuSans.ttf"
 OUT_ASSETS = ROOT / "assets" / "controller_prompts"
 OUT_DATA = ROOT / "launcher" / "controller_prompts_data.c"
-SVG_CONTROLLER = ROOT / "assets" / "source" / "controller" / "xbox-series-x-black-alienation.png"
+SVG_CONTROLLER = ROOT / "assets" / "source" / "controller" / "xbox-series-x-black-outline.png"
 LINEART_CONTROLLER = ROOT / "assets" / "source" / "controller" / "xbox-series-lineart.png"
 
 SCALE = 2

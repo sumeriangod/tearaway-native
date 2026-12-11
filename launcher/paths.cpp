@@ -128,7 +128,7 @@ bool Writable(const fs::path& dir) { return access(dir.c_str(), W_OK | X_OK) == 
 
 // The portable folder (game, user, logs): ALN_PORTABLE_DIR, else the folder holding the AppImage (the AppImage's own
 // mount is read-only), else next to the executable. An AppImage in a read-only folder keeps its data under
-// $XDG_DATA_HOME/AlienationPC.
+// $XDG_DATA_HOME/TearawayUnfolded.
 fs::path PortableRoot(const fs::path& exe_dir) {
     if (const char* given = std::getenv("ALN_PORTABLE_DIR"); given && *given) {
         return PathFromUtf8(given);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// aln: speculative draw preparation on worker threads (off in Alienation: vk_draw_prep.cpp).
+// Speculative draw preparation on worker threads. See vk_draw_prep.cpp for the worker count.
 //
 // Every submitted graphics command buffer is copied. A scanner thread replays the register
 // writes of the whole stream in order (ApplyGraphicsRegisterPacket, the same code the GPU

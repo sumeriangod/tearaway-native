@@ -47,8 +47,7 @@ void ForEachPacket(std::span<const u32> commands, Func&& func) {
     }
 }
 
-// Draw preparation workers stay off: their prepared draws could read stale vertex data in
-// Alienation (docs/GRAPHICS.md).
+// Draw preparation workers stay off because their prepared draws could read stale vertex data.
 constexpr u32 WorkerCount = 0;
 
 /// Flattened user data of one submission: chunks never move, so the GPU thread can read a

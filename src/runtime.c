@@ -241,7 +241,7 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     if (!strcmp(name, "vNe1w4diLCs#libkernel")) return (uintptr_t)guest_tls_get_addr;
     if (!strcmp(name, "959qrazPIrg#libkernel")) return (uintptr_t)guest_procparam;
     if (!strcmp(name, "p5EcQeEeJAE#libkernel")) return (uintptr_t)guest_set_heap_api;
-    /* Tearaway first: its table also replaces a few of alienation's answers (src/runtime_tearaway.c). */
+    /* Tearaway first: its table also replaces a few of the shared runtime's answers (src/runtime_tearaway.c). */
     uintptr_t tearaway = runtime_tearaway_resolve(name);
     if (tearaway) return tearaway;
     uintptr_t mutex = runtime_mutex_resolve(name);

@@ -5,7 +5,7 @@
 #   tools/package-release-linux.sh [--clean] [--skip-build]
 #
 # A Windows drive is slow to build on and has no Unix file modes, so the sources are mirrored (only what changed) into
-# ${ALN_WSL_BUILD_DIR:-~/.cache/alienation-pc-build}, where tools/package-linux.sh builds and packages them.
+# ${ALN_WSL_BUILD_DIR:-~/.cache/tearaway-native-build}, where tools/package-linux.sh builds and packages them.
 # Needs the build environment of packaging/linux/ci-deps.sh and rsync; nothing is installed here.
 set -euo pipefail
 source=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -26,7 +26,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This needs Linux x86_64 (WSL2 on a 64-bit PC).'
 command -v rsync >/dev/null || die 'rsync is missing. Install it (sudo apt-get install rsync) or run packaging/linux/ci-deps.sh.'
 
-mirror=${ALN_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/alienation-pc-build}
+mirror=${ALN_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tearaway-native-build}
 mkdir -p "$mirror"
 mirror=$(cd -- "$mirror" && pwd)
 [[ $mirror != "$source" && $mirror != "$source"/* ]] || die "The build folder $mirror is inside the checkout."
