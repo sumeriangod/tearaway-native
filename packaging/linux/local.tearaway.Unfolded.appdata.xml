@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>local.tearaway.Unfolded</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later AND GPL-2.0-only</project_license>
+  <name>Tearaway Native</name>
+  <summary>Run Tearaway Unfolded from your own PS4 game files</summary>
+  <description>
+    <p>An experimental PC port of Media Molecule’s Tearaway Unfolded. The original PS4 code runs on the PC with a Vulkan renderer derived from shadPS4.</p>
+    <p>Use your European game files (CUSA00562 1.04). Xbox controllers can simulate touchpad swipes with View or Back and the right stick.</p>
+  </description>
+  <launchable type="desktop-id">local.tearaway.Unfolded.desktop</launchable>
+  <icon type="stock">tearaway</icon>
+  <categories>
+    <category>Game</category>
+    <category>AdventureGame</category>
+  </categories>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>gamepad</control>
+  </supports>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

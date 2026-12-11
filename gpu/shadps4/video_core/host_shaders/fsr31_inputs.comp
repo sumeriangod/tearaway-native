@@ -1,0 +1,41 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2DMS depth_msaa;
+layout(binding = 1) uniform isampler2D optical_flow;
+layout(binding = 2) uniform usampler2D scene_change;
+layout(binding = 3, r32f) uniform writeonly image2D depth_out;
+layout(binding = 4, rg16f) uniform writeonly image2D motion_out;
+layout(binding = 5, r8) uniform writeonly image2D reactive_out;
+
+layout(push_constant) uniform Parameters {
+    uint inverted_depth;
+    uint reset;
+    vec2 jitter_delta;
+} params;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, imageSize(depth_out)))) {
+        return;
+    }
+
+    float depth = texelFetch(depth_msaa, px, 0).r;
+    for (int i = 1; i < textureSamples(depth_msaa); ++i) {
+        float sample_depth = texelFetch(depth_msaa, px, i).r;
+        depth = params.inverted_depth != 0 ? max(depth, sample_depth) : min(depth, sample_depth);
+    }
+
+    // FidelityFX optical flow stores current-to-previous offsets in pixels on an 8x8 grid.
+    ivec2 cell = min(px / 8, textureSize(optical_flow, 0) - 1);
+    vec2 motion = vec2(texelFetch(optical_flow, cell, 0).rg);
+    bool cut = params.reset != 0 || (texelFetch(scene_change, ivec2(1, 0), 0).r & 1u) != 0;
+    vec2 previous = vec2(px) + motion;
+    bool outside = any(lessThan(previous, vec2(0))) ||
+                   any(greaterThanEqual(previous, vec2(imageSize(depth_out))));
+    imageStore(depth_out, px, vec4(depth));
+    // The upscalers expect jittered motion and remove this exact offset from it.
+    imageStore(motion_out, px, vec4((cut ? vec2(0) : motion) + params.jitter_delta, 0, 0));
+    imageStore(reactive_out, px, vec4(cut || outside ? 1.0 : 0.0));
+}

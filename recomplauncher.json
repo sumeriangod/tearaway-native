@@ -1,0 +1,76 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Tearaway Native",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Tearaway Unfolded PS4 1.04 (EU CUSA00562 full package or folder, USA CUSA01607 extracted folder)",
+      "role": "game",
+      "formats": [
+        { "type": "file", "extensions": ["pkg"] },
+        { "type": "folder" }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["tearaway.exe"],
+    "args": ["--tear-skip-launcher"]
+  },
+  "prepare": {
+    "program": ["tearaway.exe"],
+    "args": ["--tear-prepare", "--game={input:game}"],
+    "label": "Installing Tearaway Unfolded from your game files"
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/user/tearaway.ini" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "help": "Borderless Fullscreen fills the monitor. F11 switches while playing.",
+      "group": "Display",
+      "defaults": { "display_mode": "windowed" },
+      "choices": [
+        { "label": "Windowed", "set": { "display_mode": "windowed" } },
+        { "label": "Borderless Fullscreen", "set": { "display_mode": "borderless" } }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Display",
+      "defaults": { "vsync": "1" },
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ]
+    },
+    {
+      "id": "frame_rate",
+      "label": "Presentation rate",
+      "help": "Sets how often frames reach the screen. The game keeps its own timing. Higher rates repeat frames up to the display refresh rate.",
+      "group": "Display",
+      "defaults": { "frame_rate": "60" },
+      "choices": [
+        { "label": "30 FPS", "set": { "frame_rate": "30" } },
+        { "label": "60 FPS", "set": { "frame_rate": "60" } },
+        { "label": "90 FPS", "set": { "frame_rate": "90" } },
+        { "label": "120 FPS", "set": { "frame_rate": "120" } },
+        { "label": "144 FPS", "set": { "frame_rate": "144" } },
+        { "label": "165 FPS", "set": { "frame_rate": "165" } },
+        { "label": "240 FPS", "set": { "frame_rate": "240" } },
+        { "label": "Unlimited", "set": { "frame_rate": "0" } }
+      ]
+    }
+  ],
+  "saves": ["{data}/user/savedata"],
+  "system": {
+    "windows": { "version": "10.0.18362", "graphics": { "vulkan": "1.3" } }
+  }
+}

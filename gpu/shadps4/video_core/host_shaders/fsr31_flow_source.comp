@@ -1,0 +1,19 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D resolved_scene;
+layout(binding = 1, rgba16f) uniform writeonly image2D flow_source;
+
+layout(push_constant) uniform Parameters { vec2 jitter_in_pixels; } params;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 extent = imageSize(flow_source);
+    if (any(greaterThanEqual(px, extent))) {
+        return;
+    }
+    // Estimate motion between images aligned to the same pixel grid.
+    vec2 uv = (vec2(px) + 0.5 + params.jitter_in_pixels) / vec2(extent);
+    imageStore(flow_source, px, textureLod(resolved_scene, uv, 0.0));
+}

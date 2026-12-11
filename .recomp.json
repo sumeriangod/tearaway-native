@@ -1,0 +1,30 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Tearaway Unfolded",
+  "system": "PS4",
+  "type": "recomp",
+  "original": [
+    {
+      "region": "Europe",
+      "revision": "01.04",
+      "serial": "CUSA00562"
+    },
+    {
+      "region": "North America",
+      "revision": "01.04",
+      "serial": "CUSA01607"
+    }
+  ],
+  "project": "Tearaway Native",
+  "status": "in-progress",
+  "targets": [
+    "Windows"
+  ],
+  "toolchain": "shadPS4-derived runtime",
+  "approach": "Original PS4 x86-64 game code running on Windows through replacement PS4 system libraries and a Vulkan renderer derived from shadPS4.",
+  "tags": [
+    "Vulkan",
+    "launcher"
+  ],
+  "notes": "Windows release. Tested in Vulkan with the European and USA 1.04 game files. Xbox touchpad emulation was tested on the European version. USA 1.04 installs from a complete extracted game folder."
+}

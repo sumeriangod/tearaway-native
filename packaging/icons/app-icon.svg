@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Tearaway Native paper envelope</title>
+  <defs>
+    <linearGradient id="paper" x2="0%" y2="100%">
+      <stop stop-color="#F1C992"/>
+      <stop offset="1" stop-color="#CD9459"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0%" y2="100%">
+      <stop stop-color="#FFEAC5"/>
+      <stop offset="1" stop-color="#E9B876"/>
+    </linearGradient>
+    <linearGradient id="wax" x2="0%" y2="100%">
+      <stop stop-color="#F1925D"/>
+      <stop offset="1" stop-color="#BD4D30"/>
+    </linearGradient>
+    <clipPath id="envelope">
+      <rect x="4" y="13" width="56" height="38" rx="3.5"/>
+    </clipPath>
+  </defs>
+  <g transform="rotate(-7 32 32)">
+    <g clip-path="url(#envelope)">
+      <rect x="4" y="13" width="56" height="38" fill="url(#paper)"/>
+      <path d="M4 51 29.5 31.5a4 4 0 0 1 5 0L60 51Z"
+            fill="#ECC28D" stroke="#A97040" stroke-width="1.5" stroke-linejoin="round"/>
+      <path d="M4 13h56v2L34.7 37a4 4 0 0 1-5.4 0L4 15Z"
+            fill="url(#fold)" stroke="#986139" stroke-width="1.7" stroke-linejoin="round"/>
+      <path d="M8 15h48" stroke="#FFF1D6" stroke-width="1.5" stroke-linecap="round"/>
+    </g>
+    <rect x="4" y="13" width="56" height="38" rx="3.5"
+          fill="none" stroke="#764524" stroke-width="2.4"/>
+    <path d="M32 29.6c2.3-1.6 4.9-.3 5.1 2.4 2.8.7 3.8 3.5 1.7 5.4
+             1.2 2.6-.9 5.2-3.6 4.6-1.3 2.7-5 2.7-6.4 0-2.7.6-4.8-2-3.6-4.6
+             -2.1-1.9-1.1-4.7 1.7-5.4.2-2.7 2.8-4 5.1-2.4Z"
+          fill="url(#wax)" stroke="#9E4128" stroke-width="1.3"/>
+    <path d="M29 37.8c1.8-2.7 4.2-2.3 6-4-.2 2.5-2.4 4.7-4.8 4.6Z" fill="#FFB180"/>
+  </g>
+</svg>

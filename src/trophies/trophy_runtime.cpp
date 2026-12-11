@@ -1,0 +1,70 @@
+#include "trophies/trophy_runtime.h"
+
+#include "trophies/trophy_service.h"
+#include "utf8.h"
+
+namespace {
+
+aln::trophies::TrophyService& Service() {
+    static aln::trophies::TrophyService service;
+    return service;
+}
+
+} // namespace
+
+namespace aln::trophies {
+
+bool HasRuntimeTrophyNotice() {
+    return Service().HasNotice();
+}
+
+bool TakeRuntimeTrophyNotice(UnlockNotice& notice) {
+    return Service().TakeNotice(notice);
+}
+
+} // namespace aln::trophies
+
+extern "C" {
+
+void trophy_runtime_configure(const char *app0, const char *user_dir, const char *title_id, int ps4_language) {
+    Service().Configure(aln::PathFromUtf8(app0 ? app0 : ""), aln::PathFromUtf8(user_dir ? user_dir : "user"),
+                        title_id ? title_id : "", ps4_language);
+}
+
+int32_t trophy_runtime_create_context(int32_t *context, int32_t user, uint32_t label, uint64_t options) {
+    return Service().CreateContext(context, user, label, options);
+}
+
+int32_t trophy_runtime_create_handle(int32_t *handle) {
+    return Service().CreateHandle(handle);
+}
+
+int32_t trophy_runtime_register_context(int32_t context, int32_t handle, uint64_t options) {
+    return Service().RegisterContext(context, handle, options);
+}
+
+int32_t trophy_runtime_destroy_handle(int32_t handle) {
+    return Service().DestroyHandle(handle);
+}
+
+int32_t trophy_runtime_destroy_context(int32_t context) {
+    return Service().DestroyContext(context);
+}
+
+int32_t trophy_runtime_unlock(int32_t context, int32_t handle, int32_t trophy_id, int32_t *platinum_id) {
+    return Service().UnlockTrophy(context, handle, trophy_id, platinum_id);
+}
+
+int32_t trophy_runtime_game_info(int32_t context, int32_t handle, void *details, void *data) {
+    return Service().GetGameInfo(context, handle, details, data);
+}
+
+int32_t trophy_runtime_trophy_info(int32_t context, int32_t handle, int32_t trophy_id, void *details, void *data) {
+    return Service().GetTrophyInfo(context, handle, trophy_id, details, data);
+}
+
+int32_t trophy_runtime_unlock_state(int32_t context, int32_t handle, uint32_t *flags, uint32_t *count) {
+    return Service().GetUnlockState(context, handle, reinterpret_cast<aln::trophies::FlagArray *>(flags), count);
+}
+
+}

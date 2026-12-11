@@ -1,0 +1,20 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D resolved_scene;
+layout(binding = 1, rgba16f) uniform image2D upscaled;
+layout(push_constant) uniform Parameters { vec2 jitter_in_pixels; } params;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 extent = imageSize(upscaled);
+    if (any(greaterThanEqual(px, extent))) {
+        return;
+    }
+    // Tearaway's following passes consume the original alpha channel.
+    vec2 uv = (vec2(px) + 0.5) / vec2(extent) +
+              params.jitter_in_pixels / vec2(textureSize(resolved_scene, 0));
+    vec4 color = imageLoad(upscaled, px);
+    color.a = textureLod(resolved_scene, uv, 0.0).a;
+    imageStore(upscaled, px, color);
+}

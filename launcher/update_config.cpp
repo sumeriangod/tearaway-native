@@ -1,0 +1,112 @@
+#include "update_config.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "update_restart_arguments.h"
+#include "updater/update_paths.h"
+#include "updater/update_platform.h"
+
+namespace aln {
+namespace {
+
+std::optional<std::string> Environment(const char* name) {
+#if defined(_WIN32)
+    char* value = nullptr;
+    size_t size = 0;
+    if (_dupenv_s(&value, &size, name) != 0 || !value) {
+        return std::nullopt;
+    }
+    std::string result(value);
+    std::free(value);
+    if (result.empty()) {
+        return std::nullopt;
+    }
+    return result;
+#else
+    const char* value = std::getenv(name);
+    if (!value || !*value) {
+        return std::nullopt;
+    }
+    return std::string(value);
+#endif
+}
+
+bool TestMode() {
+    const std::optional<std::string> value = Environment("ALN_UPDATE_TEST");
+    return value && *value == "1";
+}
+
+std::optional<std::string> TestVariable(const char* name) {
+    if (!TestMode()) {
+        return std::nullopt;
+    }
+    return Environment(name);
+}
+
+} // namespace
+
+trg::update::UpdateConfig MakeUpdateConfig(const std::filesystem::path& install_dir) {
+    using trg::update::SemanticVersion;
+    using trg::update::UpdatePackageKind;
+
+    trg::update::UpdateConfig config;
+    config.current_version = ALN_PORT_VERSION;
+    // This local port has no release feed. Never install a release of the upstream game.
+    config.user_agent = std::string("TearawayNative-Updater/") + ALN_PORT_VERSION;
+    config.install_dir = install_dir;
+    config.restart_arguments = UpdateRestartArguments(trg::update::CurrentProcessArguments());
+
+#if defined(_WIN32)
+    config.package_kind = UpdatePackageKind::kZip;
+    config.asset_name = [](const SemanticVersion& version) {
+        return "TearawayNative-v" + version.CoreString() + "-windows-x64.zip";
+    };
+    config.checksum_asset_name = [](const SemanticVersion& version) {
+        return "TearawayNative-v" + version.CoreString() + "-windows-x64.zip.sha256";
+    };
+    config.restart_executable = install_dir / "tearaway.exe";
+    config.required_staged_files = {"tearaway.exe"};
+    config.install_supported = std::filesystem::exists(install_dir / "trg-updater.exe");
+    if (!config.install_supported) {
+        config.install_unsupported_reason =
+            "The update helper is missing from this installation. Reinstall this release to enable automatic updates.";
+    }
+#else
+    config.package_kind = UpdatePackageKind::kAppImage;
+    config.asset_name = [](const SemanticVersion& version) {
+        return "TearawayNative-v" + version.CoreString() + "-x86_64.AppImage";
+    };
+    config.checksum_asset_name = [](const SemanticVersion& version) {
+        return "TearawayNative-v" + version.CoreString() + "-x86_64.AppImage.sha256";
+    };
+    std::filesystem::path appimage;
+    if (trg::update::HasOriginalAppImage(appimage)) {
+        config.appimage_path = appimage;
+        config.restart_executable = appimage;
+        config.install_supported = true;
+    } else {
+        config.install_unsupported_reason = "Automatic installation is available in the AppImage build.";
+    }
+#endif
+
+    config.log = [](std::string_view text) { std::printf("Updater: %.*s\n", int(text.size()), text.data()); };
+
+    if (const std::optional<std::string> version = TestVariable("ALN_UPDATE_TEST_CURRENT_VERSION"); version) {
+        config.current_version = *version;
+        std::printf("Updater test mode: reporting version %s\n", config.current_version.c_str());
+    }
+    if (const std::optional<std::string> json = TestVariable("ALN_UPDATE_TEST_RELEASE_JSON"); json) {
+        config.release_json_override = trg::update::PathFromUtf8(*json);
+    }
+    if (const std::optional<std::string> hash = TestVariable("ALN_UPDATE_TEST_ASSET_SHA256"); hash) {
+        config.sha256_override = *hash;
+    }
+    return config;
+}
+
+} // namespace aln

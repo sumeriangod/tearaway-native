@@ -1,0 +1,1034 @@
+<#
+.SYNOPSIS
+The one pre-commit validation command: runs every headless suite and ends with one PASS, FAIL and NOT RUN summary. No
+game, launcher window, controller, audio device, network or production service is used.
+
+.DESCRIPTION
+The suites are grouped in sections, each prints PASS, FAIL or NOT RUN, and a failing suite shows its real stdout and
+stderr. Every suite runs even after one fails; the exit code is non-zero when any suite failed or a script or dependency
+(the project .venv Python, Node.js with npm, the prepared game builds) is missing. Parts a suite skips are listed in the
+summary.
+
+The C++ suites run test binaries that ninja has just confirmed current. Before the first suite, ninja plans the selected
+test targets (and the libraries they link, never the game executable), builds the missing or out-of-date ones
+incrementally, and plans again: a target that still is not current fails its suite and its old binary is not run. A
+failed build is a FAIL with ninja's output. A C++ suite is never NOT RUN: NOT RUN is only for optional parts (PowerShell 7,
+the release artifacts without -Release), does not fail the gate, and the last line says when anything did not run.
+
+A progress line shows the suites done, the running suite, its time, the total time, the ETA from the local timing
+history (build\test-history\timings.json, never versioned) and the finishing time; ninja's own step count is shown while
+the test targets build. Redirected output gets a plain line every 30 seconds instead of a redrawn one.
+
+Local co-op (one to four controllers) runs on virtual SDL gamepads, online rooms of two to four players on a loopback
+development lobby with modelled peers, the launcher's Accept and play on the launcher's own online client. Real
+gameplay, real controllers, real network play and the visuals are still tested by hand.
+
+The git state is never changed: the checks only read it, and the run fails if a suite leaves the tree different.
+
+.PARAMETER Build
+Builds every selected test target with ninja, current or not (still incremental), and fetches the video core
+dependencies in gpu\deps.txt when they are missing. This is the only mode that uses the network.
+
+.PARAMETER NoBuild
+Compiles nothing: a test binary that is missing, older than its sources or cannot be trusted fails its suite.
+
+.PARAMETER BuildDir
+Build folder of the C++ test binaries; default build\cmake\clang64 (tools\build.ps1 configures it). Without it the C++
+suites fail.
+
+.PARAMETER Packages
+Folder with the player's real .pkg files (read only; also ALN_TEST_PACKAGES). Without it, Install game and Install
+update run on synthetic packages only and the summary says so. A .pkg in game\ is used when this is not given.
+
+.PARAMETER DlcPackages
+Read-only folder with the player's real European DLC packages (also ALN_TEST_DLC_PACKAGES). Without it, the DLC
+installer runs synthetic tests only and reports the real-package portion as skipped. This is separate from Packages.
+
+.PARAMETER SkipGameData
+Runs without the prepared game builds in game\prepared (the suites that read them skip those parts; the summary says so).
+
+.PARAMETER Detail
+Shows the output of passing suites too.
+
+.PARAMETER List
+Lists the suites by section and exits; nothing is built or run.
+
+.PARAMETER Filter
+Runs only the suites whose section, name or description contains this text. The run is marked as partial.
+
+.PARAMETER Release
+Also checks the release artifacts of the CMakeLists.txt version in dist\ (tools\package-release.ps1 makes them): the
+Windows folder again with tools\package.ps1 -VerifyOnly, the ZIP against that folder, both .sha256 files and the
+AppImage's header.
+#>
+[CmdletBinding()]
+param(
+    [string]$Packages = $env:ALN_TEST_PACKAGES,
+    [string]$DlcPackages = $env:ALN_TEST_DLC_PACKAGES,
+    [switch]$SkipGameData,
+    [switch]$Detail,
+    [switch]$List,
+    [string]$Filter = '',
+    [switch]$Release,
+    [switch]$Build,
+    [switch]$NoBuild,
+    [string]$BuildDir = ''
+)
+
+. (Join-Path $PSScriptRoot '_common.ps1')
+. (Join-Path $PSScriptRoot '_progress.ps1')
+. (Join-Path $PSScriptRoot '_test_history.ps1')
+if ($Build -and $NoBuild) { Stop-Tool '-Build and -NoBuild cannot be used together.' }
+$root = $script:RepoRoot
+$buildDir = if (-not $BuildDir) { Join-Path $root 'build\cmake\clang64' } elseif ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
+$binDir = Join-Path $buildDir 'bin'
+$hostExe = (Get-Process -Id $PID).Path
+$pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
+$gameBuilds = 'CUSA00062-1.00', 'CUSA00062-1.06', 'CUSA04430-1.00'
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The suites
+# ---------------------------------------------------------------------------------------------------------------------
+$suites = New-Object System.Collections.Generic.List[object]
+function Add-Suite([string]$Section, [string]$Kind, [string]$Name, [string]$Description, [hashtable]$Options = @{}) {
+    $suites.Add([pscustomobject]@{ Section = $Section; Kind = $Kind; Name = $Name; Description = $Description; Options = $Options })
+}
+$notRunSuites = New-Object System.Collections.Generic.List[object]
+function Add-NotRun([string]$Section, [string]$Name, [string]$Reason) {
+    $notRunSuites.Add([pscustomobject]@{ Section = $Section; Name = $Name; Status = 'NOT RUN'; Seconds = 0; Checks = 0; Summary = $Reason })
+}
+function Add-Exes([string]$Section, [object[]]$Rows) { foreach ($row in $Rows) { Add-Suite $Section 'exe' $row[0] $row[1] @{ MinChecks = $(if ($row.Count -gt 2) { $row[2] } else { 0 }) } } }
+
+$s = 'Build and parity'
+Add-Suite $s 'check' 'prepared game builds' 'game\prepared holds the three supported builds the static suites read' @{ Run = 'Test-GameData' }
+Add-Suite $s 'python' 'tests\game_profile_tests.py' 'build fingerprints, regions, complete package alias, save and online identity: launcher and script tables agree'
+Add-Suite $s 'python' 'tests\feature_parity_tests.py' 'feature matrix of the four builds against patch tables, DLC policy, tests and docs; Local co-op only where it exists; ALN-FPS-UI: the Frame rate choices are exactly the presentation modes'
+$cheatParityArgs = @('--platform', 'Windows')
+if ($SkipGameData) { $cheatParityArgs += '--skip-game-data' }
+Add-Suite $s 'python' 'tests\cheat_parity_tests.py' 'permanent cheat parity: discovers every Cheat and Action row from src/aln_cheats.h, every script site from src/script_hook.cpp, requires a mapped hook in all three supported builds, the launcher/session/menu and handler tests for every row, all multiplier choices, the No Clip LB + RB and Home ground reset with its debounce, probe, height/marker, missing-ground, Movement Speed, Stealth and Visual Diagnostics cases, the four implemented DLC configurations, both platform gates, and the prepared executable fingerprints; a newly registered cheat or a missing game build fails by name' @{ Args = $cheatParityArgs }
+$patchSiteArgs = if ($SkipGameData) { @('--allow-missing-data') } else { @('--require-data') }
+Add-Suite $s 'python' 'tests\patch_site_tests.py' 'patch sites, byte fingerprints and overlap against the real executables and stream.dat (a missing prepared build is UNAVAILABLE GAME DATA and fails unless -SkipGameData); ALN-NOCLIP: free movement''s fall_through branch and its 10 unit teleport in 1.06 and KR only (K7M3V); No Clip''s two toggle branches, the five instructions from right after the toggle branch to the free-movement block''s own wallhack test (reserve, getv wallhack, true, eq, jt into the block), marker store and ground probe branch sit in each build''s player wallhack handler (the branch after its one layer-20 raycast_instant, whose hit path places the character and whose no-ground path places nothing) and rigidbody_set_transform, whose placement request the snapshot reads, is the registered native with the request layout in each build; the game''s script loader pass (its 64 instruction lengths and in-place rewrite of intrinsic native calls) is the one the trap installation walks with; DLC: the 1.06 executable imports sceAppContentGetAddcontInfo, its add-on label table is exactly the catalog''s 18 add-ons and its scripts hold the entitlement natives and add-on content, while 1.00 and ASIA/KR have none of them; Add 10 Ability Points: the unused point count reads the talent point resources and returns max(0, total) on every path; Issue #5: the Issue5Diag stepper, hook, state object and its upd/skip debug text in every build; ALN-AWMHBY: the frame update''s timing object (default max frame skip 4, its getter and setter, SetFps storing 1 / fps and setting the display rate, the startup rate and engine_set_max_frame_skip on the same object) and the scripts'' rate changes in stream.dat (29.97 at mission start and an accepted invitation, 59.94 at startup, front end and loading, each with max frame skip 0 except the invitation path) in every build' @{ Args = $patchSiteArgs }
+Add-Exes $s @(, @('aln-image-format-tests', 'boot image and content profile contract'))
+$scriptTests = 'build_script_tests.ps1', 'build_log_tests.ps1', 'angle_dependency_tests.ps1', 'worker_script_tests.ps1'
+foreach ($name in $scriptTests) { Add-Suite $s 'script' "tests\$name" 'build script, log, ANGLE dependency and tools\worker.ps1 contracts (stand-in commands: worker.ps1 DryRun, folder, arguments, exit codes, missing configuration, entry point or Wrangler; no network, no deploy)' @{ Host = $hostExe } }
+if ($pwsh -and $pwsh.Source -ne $hostExe) {
+    foreach ($name in $scriptTests) { Add-Suite $s 'script' "tests\$name" 'the same under PowerShell 7' @{ Host = $pwsh.Source; Label = ' (PowerShell 7)' } }
+} elseif (-not $pwsh) {
+    Add-NotRun $s 'build script tests under PowerShell 7' 'PowerShell 7 (pwsh) is not installed: winget install Microsoft.PowerShell'
+}
+$progressDescription = 'test progress and timing history on simulated time: progress line at every width, ETA with and without history, low confidence, finish time, build line from ninja steps, missing, invalid and newer history files, failed suites never timed, comparable runs only, slowest suites and regressions'
+Add-Suite $s 'script' 'tests\progress_tests.ps1' $progressDescription @{ Host = $hostExe }
+if ($pwsh -and $pwsh.Source -ne $hostExe) { Add-Suite $s 'script' 'tests\progress_tests.ps1' 'the same under PowerShell 7' @{ Host = $pwsh.Source; Label = ' (PowerShell 7)' } }
+
+$s = 'Core runtime'
+Add-Exes $s @(
+    , @('aln-log-tests', 'log with closed standard streams; ALN-YB9NZA: a crash dump keeps its log number taken')
+    , @('aln-module-history-tests', 'crash report: module history, call sites, startup phase')
+    , @('aln-crash-guard-tests', 'crash reporting in isolated crashing child processes; ALN-XXJJ7R: a STOP ends through the crash report with a minidump, or with its status when no guard is installed; ALN-VUK9PE: the thread-naming exception (MS_VC_EXCEPTION) is never treated as a crash; a crash before any startup stage still leaves its report and minidump; startup checkpoints are bounded lines, concurrent callers included, and the crash report names the last one')
+    , @('aln-tearaway-tests', 'Tearaway imports through the import resolver: URI parse and build, web browser dialog, main module name')
+    , @('aln-rtc-tests', 'libSceRtc through the import resolver; ALN-P8JPZ8: the clocks the game seeds its random generators from (time, TSC, process time, RTC tick) are the host clocks and advance')
+    , @('aln-ime-keyboard-tests', 'libSceIme keyboard through the import resolver')
+    , @('aln-json2-tests', 'libSceJson2 through the import resolver')
+    , @('aln-guest-wait-chain-tests', 'ALN-EXMWMN: the report''s render script freeze on the production guest threads and semaphores, created in the game''s order (main waits on 3 for the dispatcher, the dispatcher on 5 for job completions, idle workers on 1): the snapshot names each link, a worker stuck in a GPU memory read fault with its address and duration, or running guest code for how long since its last recorded wait, semaphores with how long the first waiter waited and their last signal and acquire; frames resume and leave no mark; 260 finished save threads never push the oldest live thread out and are one summary line with joined and unjoined counts; semaphore contract: wrong ID, invalid counts, poll, timeout, FIFO waiters, 4x2000 concurrent signals and waits without a lost wakeup, a cancelled waiter leaves the queue without taking a token, cancel and delete release waiters with their errors; the fault mark nests and is ignored while waits are untracked', 60)
+    , @('aln-thread-cancel-tests', 'thread cancellation: deferred to the next cancellation point (join, condition, semaphore, event flag, sleep), never a fatal stop; invalid, finished, host and busy threads; a detach during a join refused; detach after cancel runs the key destructor once; concurrent cancels; process exit with a cancellation pending; ALN-VECBNJ: a guest thread blocked in sceKernelWaitEqueue (served by the GPU library) is listed in event queue wait with its queue while it waits and no longer afterwards, other imports pass through unchanged; ALN-8EWF87: only an ETIMEDOUT with a non-zero timeout reaches the flip stall report, with the token taken before the wait; delivered events, other errors and waits without a timeout pass back untouched; ALN-EXMWMN: the same waits listed by the compacted thread list')
+    , @('aln-avplayer-thread-tests', 'AvPlayer thread join; ALN-GNXP8B: a controller Buffering transition raced by the game''s Stop is dropped silently instead of logging Stop -> Buffering')
+    , @('aln-video-frame-tests', 'ALN-VUK9PE: decoded video frames land at the 64-byte pitch whatever the decoder''s row size, and the rows below the picture repeat its last row (shadPS4 #4525 green video)')
+    , @('aln-runtime-overlay-tests', 'guest file overlay')
+    , @('aln-sdl-compat-tests', 'SDL compatibility: Proton/Wine HIDAPI default and its place before SDL gamepad init; user gamecontrollerdb.txt path beside the settings file (Windows and Linux separators, no directory, null, empty, small buffers); unmapped joystick log line (name, GUID, VID:PID, no serial or path) and its bounded once-per-connection set (more joysticks than it holds are never reported again on every scan; a failed joystick list forgets nothing); the runtime never guesses or overwrites a mapping and loads the file once before the first gamepad enumeration')
+    , @('aln-trophy-tests', 'trophies; ALN-VUK9PE: contexts create, register and unlock without trophy data or a trophy key (the upstream #4498 regression that lost XP and gear)')
+    , @('aln-incident-tests', 'bug reports and incident report; ALN-U3T5UQ: the report names the build the selected log''s session ran; ALN-YB9NZA: crash detection by exact dump, Attach crash report, name, path and size checks; second dumps (_K) of a session, whole minidumps only (a real dbghelp dump, truncated or unfinished ones refused), a dump changed after its check is never announced or read, a device loss named by the log without any dump, launcher and shutdown crashes; gamepad mapping and unmapped joystick lines stay readable with paths and owner names scrubbed; developer replies told apart from status changes (notice, which report opens first, kept seen after a restart, older history files), a send that ends on another page still reaches My reports; Lote 11: Awaiting player test and its Yes/No answer bound to the request revision (new request asks again, an old answer never counts, the service record after a lost reply, Fixed ends the question), feedback wire and every outcome (stale, already answered, deleted, old Worker, unreachable), reports deleted online keep their last state and are not checked again automatically, two new replies shown one after the other, older history files without answers, Send a new report rescans the logs; R11H8M: bug_reports.json opened and saved by the real My reports code from before Awaiting player test (byte-identical copy of 3a255ef) keeps every report and receipt in every state, this launcher gets the real status back without a false update, damaged files set aside by both; ALN-GNXP8B: the last whole Capture Visual Diagnostics block of the log goes in front of the clipped end (scrubbed, once, unfinished and oversized blocks skipped, a block across the scan''s chunk boundary found), the test folder removed only under its own temp prefix; ALN-E4B791: the last capture and the last session summary both kept in front of a clipped log, newest of each, never repeated; ALN-E6B429: 128 KiB reports (64 KiB kept for a lobby from before 0.2.2, retried once on its too_large), the log''s start in front of its end, the Visual Diagnostics timeline of a 2 h run with an anomaly halfway (scrubbed, whole records, interrupted and cut-off sessions said), a missing timeline said, reports without diagnostics unchanged; ALN-4D9E72: timeline records and PERFORMANCE INCIDENT blocks read from the whole log (no sidecar file), the first, the last and severe incidents whole, others by their first line, run totals, stutters and transitions, a block cut off by a crash kept, performance incidents without Visual Diagnostics, the log start stopping before diagnostic records, the tail without the records the sections hold, every section at its largest within 128 KiB, frame of escaped and UTF-8 text within the lobby''s limit; ALN-7B3E91: ongoing stall lines, aggregated incidents and the last periodic totals of a run that crashed, kept once; exact 64 KiB and 128 KiB payloads one byte below, at and above both limits through the production builder and its legacy fallback (whole lines, valid UTF-8 multibyte at the cut, JSON escaping and the serialized request separate from the log byte limit, no silent truncation), startup and hardware lines, performance incidents, F3 problem markers, automatic resource and indirect samples, session markers and summaries, device loss and the recent tail retained from a long session once each')
+    , @('aln-paths-tests', 'data folder beside the program (Linux: beside the AppImage, XDG fallback); ALN-ISSUE15: unchanged without RecompLauncher')
+)
+
+$s = 'Memory'
+Add-Exes $s @(
+    , @('aln-memory-windows-tests', 'Windows guest memory: SEC_RESERVE, commit, 1455 fallback, aliases, protections, GPU tracking, rollback, multi-process', 200)
+    , @('aln-windows-hardening-tests', 'Windows hardening: SRT walker code written through a read-write view and run from a read-execute view of the same pages (never both, fault patches through the writable alias, Xbyak''s own RWX buffer no longer used), the walker views are made with the guest memory''s section calls, the game takes the current directory out of the DLL search path and the update helper loads later DLLs from System32 only, the game''s manifest declares asInvoker, stack protection in the Windows build')
+)
+
+$s = 'Graphics patches'
+Add-Exes $s @(
+    , @('aln-resolution-patch-tests', 'render resolution, aspect and frame rate patches per build; ALN-AWMHBY: Gameplay frame rate 30 (Original, the default) leaves engine_set_fps as the game has it, only 60 writes the no-op, both refuse a binding that is not the build''s, only exactly 60 is Enhanced; ALN-FPS-UI: the game start patch the Frame rate choices drive is unchanged')
+    , @('aln-tiling-tests', 'GPU tiling')
+    , @('aln-gds-lane-offset-tests', 'GPU GDS lane offset')
+    , @('aln-shader-interface-tests', 'ALN-VUK9PE: the fragment shader reads NVIDIA-emulated clip distances only when its input stage writes them; geometry and tessellation pipelines keep their input locations; pipelines without a pixel shader decide from their own registers, not the previous draw')
+    , @('aln-buffer-arena-tests','ALN-4KPCU7: sparse buffer arenas never outgrow the driver buffer limit under the report''s 1 GiB pages, residency reaches every aliasing arena, barriers seen across aliasing arenas, a timeline payload past every submission is a device loss; Issue #9: a full device memory moves a new resident range to another memory type the arena accepts, and still fails once nothing fits, logging the type used and the one requested; without sparse buffers (or with ALN_FORCE_NON_SPARSE_ARENAS, any non-empty value but exactly 0, read through the production helper): arena mode per device, queue and variable, one fully resident implementation for the forced and the unsupported reason, their startup lines with the arena size; sparse layout unchanged, fully resident pages within the driver buffer and allocation limits, impossible limits refused, one arena reused, arenas spanned by a request migrated with every resident range copied (holes not), BDA entries at the new arena, old arenas retired after publication and only later destroyed, stale and nested bindings followed, readback across unowned pages and several arenas, top of the address space, no sparse binds or backing; a tiled texture upload whose source arena migrated during the detile wait reads the current arena at the same guest offset; indirect draws emit their vertex and index binds once, after the argument lookup that can submit or migrate, and before the draw; TileImage write footprints from the real image layouts (pitched rows, mips, layers, block compression, tiled padding, past the texel buffer and, for small block-compressed array mips, past the image), and after a migration before or during it, or A to B to C, the current arena matches the run without a migration byte for byte; ALN-LFSFCL/ALN-GJD59K: a sparse backing request finding device memory full tries every accepted memory type, then waits once per submission for completed resources and retries, then splits into power-of-two pieces down to a bounded floor; a failure releases every placed piece and is reported (types, attempts, backing, images, ticks, heaps) before a labelled assertion; other Vulkan errors are never retried; pieces bind to the right ranges and offsets')
+    , @('aln-gpu-readback-tests', 'ALN-SRRNAQ: a buffer readback records the copies of every arena run, waits for the GPU once and only then writes guest memory and clears the GPU-modified pages it read (one run, several fully resident arenas, runs without GPU data neither copied nor cleared, nothing requested or waited without GPU data, repeated and overlapping requests, a migration recorded during the wait, one 64-byte aligned staging allocation per readback); early submission after a readback wait of at least 0.5 ms in this guest submission, repeated bounded flushes within one armed guest submission, at 8 commands and 0.5 ms of recording, no empty submission and at most 32 flushes per guest submission, at the end of every recorded draw and dispatch after the hand-off to the recording thread, switchable by a toggle bit; consecutive GPU ranges of a readback share one copy and its staging padding, aligned ones too, while equal in-arena offsets in different runs never join (each copy reads one arena); the GPU buffer readbacks line (requests by cause, GPU waits with total, maximum, average and how many blocked, KiB, requests without GPU data, batched waits, full overwrites, early submissions; window and session maxima, exact under concurrent waits, window closed, quiet minutes skipped); the CLANG64 include-order fix kept; ALN-GNXP8B: rasterizer with the visual-effects hooks; diagnostics read the GPU-written indirect arguments and small images once at capture end, never writing guest memory; ALN-ZD2B4D: armed heavy scenes sample the early-submit clock at MinCommands cadence and stop after the flush cap')
+    , @('aln-perf-monitor-tests', 'ALN-4D9E72: automatic performance incidents, always on, simulated clocks: target from the game''s flip rate (60 and 30 FPS, a 30 FPS game at 60 Hz no drop, runtime changes settle), warning 15% and severe 30% below target in 250 ms and 1 s windows (60 to 50, 45, 30, 15 FPS; drops hidden by 60 s and 10 s averages), single 35/50 ms stutters aggregated, 100/250/500 ms stalls, a stall seen while no frame comes, loading (GPU command thread idle) and expected pauses (video, unfocused, minimized, closing) apart, the 5 s before and after with recovery and hysteresis, overlapping drops merged, 100 repeated incidents bounded, severe ones kept whole, 10 min at 40 FPS covered by merged rows, game close during an incident written INCOMPLETE, attribution from measured waits, 2 h log size, overhead and no GPU wait or file access; ALN-7B3E91: every slow frame (35, 50, 75 ms) with its 5 s before and after and its own costs, stutters 2 s apart merged, 60 to 45 FPS for 250 ms, 500 ms and 1 s caught by the confirmed 250 ms warning, 60 to 30 FPS short and for 10 minutes, causes measured per thread (texture upload preparation with evictions and recreations, pipeline compilation on the GPU command thread, presentation slot waits with swapchain acquire, file reads and save data on the game threads as suspected relations, background compilation never the cause), gaps recorded while they last even with the GPU command thread idle and with no frame ever again, 250 severe incidents and past the one-line budget aggregated with times and causes, a slow log never blocking OnFrame nor losing frames; the GPU thread cycle count on each slow frame beside the coarse Windows thread timer')
+    , @('aln-visual-diag-tests', 'ALN-GNXP8B: visual-effects diagnostics: texture checks of one-page images compare every byte with what was uploaded (a change past the first 8x8 texels, content back to an older generation, unknown content never unchanged), the last uploaded bytes are kept for small CPU-sourced images and unchanged re-uploads are skipped while every copy path drops the record, the fingerprint is of the snapshot the upload reads (a guest write between the check and the snapshot cannot make an older generation look current), image formats named, reader shader stages, counters, GDS shader tally, lock-free history (order, wrap, concurrent writers), the Visual effects line a minute (quiet minutes skipped, window closed once), the F1 capture (begins at the next submission, one GDS sample per captured submission, history of the last 30 submissions, identical events counted once, block under 24 KiB with GDS values and totals first), startup line, production hooks, capture never changes rendering, markers shared with Bug Report; the session-only Visual Diagnostics toggle (start, capture and stop markers, refused overlapping captures, off during a capture and at game close, pass telemetry only while On, its line a minute), the indicator''s top-right placement under the frame counter at every supported resolution and aspect; ALN-E4B791: captures of 4 complete guest frames (flip boundaries on the GPU command thread, frames of many submissions, one GDS sample per frame, blank flips, frames without submissions, 10 s limit marked INCOMPLETE), the last 30 frames of history, texture recheck findings classified (stale with no upload, stale after upload, normal change already uploaded, not compared, missed invalidation caught, pending GPU update, unchanged re-upload), recurring textures ranked in a bounded table (address reuse, readers and writers only from bindings), indirect-argument producers (GDS copy-out verified, writer binding, unknown), independent sessions and their final summaries on Off and at game close, ring publication with lapping writers, prioritized blocks under 24 KiB with omissions by category; ALN-8C4E71: 128 frame summaries kept apart from the event ring (the last 30 always complete, a finished frame never shown unfinished, full, partial, summary-only, open and unavailable told apart), a 131072-event ring only while a session runs (grown and freed under concurrent writers with no torn events), a per-frame share whose overflow takes no ring position, texture findings and general-layout passes always kept, the alienation_264 workload (160 frames, busy frames x8) against the previous 8192-event ring, one-line frame rows and dependencies aggregated across frames; ALN-4D9E72: the timeline as VISUAL DIAGNOSTICS SESSION BEGIN/CHECKPOINT/ANOMALY/SESSION END lines in the run''s log (no separate file, no writer thread), readback waits and presentation waits as separate fields, frames before a session labelled before-diagnostics with their missing events not collected rather than lost; ALN-7B3E91: the present thread only queues timeline records, the monitor''s thread writes them; ALN-E6B429: the continuous session timeline (10 s checkpoints with interval counters, anomalies at once with first and last time, count and frames, recovered findings from their third time, a line of updates per checkpoint), simulated 10 s, 2 min, 20 min, 2 h and 10 h sessions with the alienation_264 workload (complete coverage, the halfway anomaly kept, file within its budget, report block within 40 KiB), compaction keeping starts, ends, confirmed findings and the newest 10 s, several sessions in one file, Off records nothing and frees the writer, failing and slow disks (one log line, overflow counted in the file), a crash mid-record, a real file in an isolated temp folder, capture expiry noted, overhead Off and On; targeted capture samples: start, capture and stop markers, GPU-read indirect argument values, GPU-read float4 table hashes compared with guest bytes and the upload generation, verified discrepancies only when the image is comparable, raw GDS counter and particle deltas, and an empty retained window told apart from a session without indirect work; F3-only workflow: the first press requests a detailed capture immediately, periodic one-frame samples follow every 10 s, detailed captures return every 60 s up to a bounded schedule, only confirmed stale findings trigger an extra capture at most every 2 s from a separate reserve, recovered invalidations do not consume the detailed budget, the second press writes the summary without a GPU wait, an off/on within 30 s writes a PROBLEM MARKER linked to the previous session and starts another detailed capture, and the recent automatic samples stay in the summary block used by Bug Report; the minidump crash regression: the diagnostic readback completion owns its request sizes and result vector, invalid or oversized copies are refused without reading, missing-image and unavailable-indirect lines are copied into the summary, more than 22 automatic captures keep working, and indirect arguments are read from the current arena with explicit unavailable reasons; diagnostic sampling uses only the existing resident arena lookup (never ObtainBuffer, sparse backing or BDA publication), and a small CPU-sourced image is uploaded from exactly one snapshot, taken where its draw is recorded: no retry, no earlier upload and no later read is substituted for that draw''s generation, and only that snapshot''s bytes are fingerprinted')
+    , @('aln-gpu-write-through-tests', 'ALN-SRRNAQ: a guest memcpy or memset replacing every GPU-modified page its fault would download (and reading none) skips the download and matches the fault path at once in guest bytes, arena bytes and page state (decision cases, randomized), partial pages, other GPU data in the window or a GPU-modified source keep the fault path, the hook installed whatever the experiment; ALN-ISSUE13: guest memcpy, memmove and memset into pages with GPU-modified data write their bytes and upload exactly those, byte for byte the same as the fault path once settled (whole page, 1 and 8 bytes, part of a page the GPU wrote, crossing pages, reused buffers, unmapped and remapped ranges, downloads before the next binding, GPU passes after the write, overlapping memmove, randomized sequences) with fewer downloads; the GPU thread, unmapped memory and copies reading GPU-modified data in the fault path''s download window keep the fault path; the comparison catches the GPU bytes a partial-page discard loses; off, the write fault handler is unchanged; the Issue #13 log line (write faults, GPU data downloads and their wait, write-throughs, bytes, fallbacks) once a minute in every session without ALN_FRAME_STATS, quiet minutes skipped; ALN-ISSUE5: downloads after read faults, downloads that waited for the GPU (one per scheduler.Finish) and their KiB, polled every vblank on the present thread, closing the window logs what no minute line covered (the report''s 51 s session), once, nothing when all was reported')
+    , @('aln-gpu-write-through-settings-tests', 'ALN-ISSUE13: the launcher''s Graphics GPU Performance (Experimental) choice (Off (Default) / On, plain help text) saved as gpu_write_through, Off by default for new and older settings files, On and back Off, Reset, missing and invalid values Off, launcher and game reading every value alike, read once per game start (a change during a session waits for the next start), the startup line always printed, no environment variable, no in-game switch, the Graphics page rows kept in order; ALN-ISSUE5: the On and Off runs of the manual comparison start from the launcher alone; ALN-GNXP8B: the Options menu with the capture row')
+    , @('aln-pipeline-cache-tests', 'ALN-JBAVZY: the store state each run reports: the first run after installation cold (new store), later runs and restarts warm (store reused), a changed profile, another build, a corrupt or missing identity record each cold with its reason; persistent Vulkan pipeline cache hardening: sealed blobs reject truncated, empty, zero-filled, bit-flipped, trailing-garbage and old unsealed files and rebuild; corrupt vector counts, string lengths and reads past the end are skipped as corrupt data before any allocation; atomic writes keep the previous file on a failed write, replace it exactly otherwise, leave no temporary file, never share one between writers, and orphans are removed at open; the IO queue count stays exact under concurrent producers, the worker keeps the queue alive, Close drains for a bounded time; cache identity per game build and serialization layout, corrupt identity rebuilds, a driver change keeps the store; a refused warm-up pipeline is dropped and never fatal, a game pipeline gets one clean retry and a second refusal stays fatal, parallel warm-up failures select serial builds only for that GPU and driver, game builds go ahead of warm-up builds; driver pipeline binaries (graphics and compute) and their fallbacks are untouched; startup with pipeline binaries: background warm-up first, on demand when it cannot start or ALN_PIPELINE_ON_DEMAND is set to anything but empty or 0, the path without binaries and the concurrent-read guard unchanged; the startup order records pipelines used after an earlier snapshot (a mid-session save does not freeze the list); fast-start validated binary key index (hit without key query/compile, cold/stale/partial/zero-entry/corrupt/GPU/driver/build/schema/version invalidation, single-entry failure isolation, next-launch persistence), startup-priority ordering, on-demand disk shader restoration, claim-based duplicate avoidance and deterministic Drain shutdown during active warm-up, the warm-up reader pool split across the entry list with one stage table per reader, a stored permutation reused from any slot before translating it again; ALN-VECBNJ: unchanged by the pipeline build counters of the stall snapshot; ALN-ISSUE14: a warm restore that loads another specialization into the next slot never gives the draw that slot''s fetch data, SPIR-V hash or pipeline key, nor writes the draw''s permutation over it on disk (six warm sessions over one store; the replayed upstream choice gets it wrong)', 100)
+    , @('aln-render-lifetime-tests','memory-pressure warnings (image over budget or in system memory, buffer over budget, arena backing) bounded to the first 16 and every 512th with its count, trace records and fatal lines unthrottled; ALN-GKAQG9: a sampler lives until the GPU finishes its last draw, bounded under a lagging GPU; an evicted sampler is retired through the scheduler and destroyed once, after the tick open at eviction, even when its draw landed in a later tick than its stamp, and nothing more while the GPU stalls; buffers retry only a budget refusal, once, over budget with their other flags kept, and images move on only for a full device memory without adding requirements; ALN-XXJJ7R: texture cache eviction stays bounded past pinned render targets and under critical pressure, LRU list whole under concurrent touch and free, frame image budget fallback, suboptimal images presented; ALN-MKL8FP: with the report''s thresholds every pressured pass reaches idle images past a pinned prefix larger than its budget, and the cache shrinks; Issue #9: on a 6 GB card at 3360x1440 the cache stays under the device budget with critical passes evicting past forty pinned render targets; ALN-7E2Z9T: eviction decisions unchanged for every flag and tiling combination (only clean GPU-written images are downloadable, tiled ones stay), each evicted image classified by what rebuilds it (guest memory, GPU buffers, CPU overwrite, dropped GPU-only content, written back), re-created images found among the last 256 evicted, and the report''s 1035 s of pressure summarized in one exact line a minute that keeps every eviction and fits the bug report''s 64 KiB log tail; ALN-ISSUE14: the production GC thresholds for 2, 4, 6, 8 and 12 GiB heaps and both Issue #14 logs (1536/3072 and 1829/3658 MiB), the pressure mark raised by the driver usage eviction cannot free, never past the 1 GiB spacing or the critical mark, the Windows log''s working set no longer evicted and created again, the Linux log''s streaming kept under the startup budget, budget now in the summary line; SRT walkers restored from a warm shader cache before any is compiled are fault-handled (patched to read zero) like compiled ones; ALN-LFSFCL/ALN-GJD59K: texture GC marks never above 90/75 percent of the driver''s current budget (the reports'' 2800 MiB budget under a 3072 MiB critical mark), a 6000-tick run of the reports'' machine stays under the live budget only with them, a recovery pass after device memory was full evicts every unpinned image old enough, the summary names sparse backing and recovery passes; ALN-GNXP8B: texture cache with the whole-image uploaded-content check and a non-pressured GC pass waiting 120 ticks and stopping below its trigger; ALN-FUXVLG: effective usage subtracts pending deferred releases, GC schedules against adjusted limits with idle backoff and cooldown while recovery and budget-exhausted passes run immediately, sustained critical pressure on a 4 GiB budget (2606/3072 MiB) keeps the hot working set resident without 16-tick thrashing while streaming and shrinking live budgets stay bounded and GPU-written resources stay intact; ALN-ZD2B4D: GcIdleFloor eliminates below-pressure GC churn on <=8 GiB budgets while keeping streaming bounded')
+    , @('aln-wave64-lowering-tests', 'ALN-4GDQDQ: production IR and SPIR-V on subgroup32 and subgroup64 profiles, a CPU reference for EXEC masks and lane ranks, aligned scratch bounds, partial waves, hoisted divergent ballots and cache revision, and preservation of the divergent GDS append index without workgroup barriers', 100)
+    , @('aln-spawn-loop-bound-tests', 'issue #10: every particle spawn loop (one GDS append per index, all writes under the append budget, counters that only grow) stops appending once its budget is spent: normal emitters keep every particle, slot and counter value; saturated, infinite, NaN, negative and extreme emitters finish within budget + 2 appends per lane with the original counter value; near-miss loops are untouched; a bounded loop is printed to the normal log; SPIR-V cached before the bound is never preloaded or warmed up; ALN-GNXP8B: the GDS compute shader cache revision named once')
+    , @('aln-gpu-crash-trace-tests', 'GPU crash trace and geometry output; ALN-2RDFRU: pipelines of unfinished ticks, heap kinds and budget crossings, buffer fallbacks; ALN-XXJJ7R: a GPU assertion ends through the fatal stop after the GPU trace; ALN-GLZYXD: draw, present, flip and sparse-bind ticks kept per timeline, unfinished-tick pipelines only from draw submissions, a failure on the present timeline printed as one, one fault report and the first failure''s trace kept; issue #10: an unfinished submission names every compute shader, at most 16 graphics pipelines and its newest 32 dispatches in order; ALN-S396F4: trace lines stay whole while another thread writes to the same unbuffered log, an indirect dispatch is printed as indirect (not 0x0x0), line writer cut and format, Vulkan layers and drivers chosen through the environment listed with paths hidden, a module in the game folder marked as such; ALN-X3L4LH: a texture binding is redirected to the depth-stencil image linked at its address only when that image holds the binding''s levels and layers (the report''s 16-layer storage view on a 1 x 1 depth image; levels and layers checked each on its own, zero-sized and overflowing ranges, stale, unregistered and missing links, run on headless Image objects), every depth redirect site passes its view range, a resolved image must cover the requested levels and the requested layers each on its own, Image::GetBarriers partial, full, repeated and zero-sized transitions index only existing subresources, and the report''s transition logs the image metadata once before the barrier assertion ends the process; ALN-PJ28VW: the report''s Intel Arc event shape (a submit and wait per draw tick, DrawRec and present submits between them, tick 1019599 never completed, the wait on 1019601 ended by the semread loss) prints how long each timeline had not advanced, how long the failed wait ran, the longest wait that returned and a wait still pending, the newest 48 events in full with their age, older successful submits and waits as one line per thread and timeline while other events stay whole, under 9 KiB; compute subgroup width on the device line (64 required, fixed, chosen by the driver, unknown); ALN-JBAVZY: a device fault address placed among the buffer device address ranges recorded at creation and destruction (inside with offset and guest address, at the first byte, at the end and past it, outside with the nearest ranges, a destroyed buffer, a reused address with the destroyed one named, two overlapping buffers, nothing recorded, instruction pointers not compared), a fault report reading while another thread creates and destroys buffers, the map bounded at its capacity, the cost of the notes and records measured; the unfinished tick names its raw device-address readers apart, and the trace states a warm or cold shader store with the shaders translated and restored from disk; ALN-SWYMQ3: every vkCmdCopyImage region of Runtime::CopyImage stays inside both images (the report''s 4 layers into a grown 5-layer image copies layers 0..3 and leaves the fifth to the guest upload, 5 into 4, matching layers, partial mips, mismatched sizes, 1 x 1 tails, 3D into a deeper or shallower 3D, 2D array into 3D and back with too few or matching layers, aspects per side), and the report''s event order (the coerced copy between the wait on draw tick 1100000 and the DrawRec submit of 1100001, the semwait loss on 1100003) prints the copy kind, both images'' type, color or depth, layers, base, levels, size and format, the destination''s prior layout and the layers copied, once per coerced mip, never for matching layers; ALN-LFSFCL: a recovered sparse backing allocation is named in the trace with its pieces, memory type and GPU wait')
+    , @('aln-gpu-recording-tests', 'GPU deferred command recording; ALN-ZD2B4D: BoundState deduplication and invalidation, DynamicState::CommitWith fast path, and 1500/2500/5000 draw-per-frame recording benchmark')
+    , @('aln-device-lost-tests', 'graceful device lost: the first VK_ERROR_DEVICE_LOST (queue submit, sparse bind, semaphore wait or read, fence wait, acquire, present, swapchain creation) owns the root cause, thread and tick, later reports and other errors never replace it and print at most four consequence lines; threads meeting the loss at once elect one owner; no submission, sparse bind, acquire, present or wait reaches a lost device, waits leave at once, also a wait already in progress on another thread, nothing counts as completed and retirement waits for real ticks; VK_EXT_device_fault asked once, a failed or missing query still ends the run; one shutdown through the fatal stop with the root cause, device and fault as the crash reason, from the detecting thread; a later GPU assertion is a consequence; ALN_SIMULATE_DEVICE_LOST drives the same handler; every Vulkan call site goes through it; closing the window after the loss leaves the exit to the crash report; the startup checkpoints of the frame pipeline print once, the first Vulkan submission only after it reached the queue; ALN-S396F4: device-lost lines, the GPU trace, GPU log lines and the periodic frame rate, stepper and audio lines are written with one write each; ALN-BCTMSR: the scheduler and presenter with every tick wait attributed and the swapchain clear only when needed still route every Vulkan call through the device-lost path, and the GPU waits line is written with one write; ALN-VECBNJ: the GPU idle and pipeline build counters add no Vulkan call outside that path; ALN-PJ28VW: the report''s path, a loss first met by a semaphore read on the GPU command thread, keeps one owner, one trace and one shutdown; ALN-JBAVZY: the report''s loss first met by vkQueueSubmit with an invalid read at 0x100003000 placed once in a recorded sparse arena with its guest address, an instruction pointer not compared, the raw device-address readers of the unfinished ticks named as candidates, later consequences parked without a second report; an address outside every buffer and no raw reader both said as such; the largest fault section under 6 KiB; ALN-SWYMQ3: the report''s loss first met by vkWaitSemaphores on draw tick 1100003 with the instruction pointer fault (0x2000509e0) listed before the invalid read (0x77b940000): the read alone placed among the buffer ranges (outside every buffer with the nearest below, or inside a live buffer reusing a destroyed one''s range, both named), the instruction pointer never compared, no raw reader said as such, the vendor binary size kept, later submit and counter-read losses parked without a second report')
+    , @('aln-renderer-selection-tests', 'renderer selection; ALN-GNXP8B: the Options menu header with the capture row')
+    , @('aln-opengl-backend-tests', 'OpenGL backend (no context)')
+    , @('aln-opengl-perf-tests', 'OpenGL write watch and stream (no context)')
+    , @('aln-cursor-tests', 'cursor visibility: last device (mouse move, click, wheel, keyboard, controller), key repeat and host shortcuts ignored, overlay and focus restore the previous state without flicker, stick and trigger thresholds match the game''s (drift the game ignores never hides it), held input on several controllers never overrides the mouse, reconnect starts fresh, one Show/Hide per real change, cursor shown when the window goes')
+    , @('aln-window-tests', 'window fit: fit only when needed, no 80 percent cap, border fallback, centring per monitor, launcher offers every size and the saved size is never rewritten; window titles: Tearaway Unfolded in game, Tearaway Native in the launcher, the SFO TITLE never controls the caption')
+    , @('aln-launcher-renderer-tests', 'launcher renderer and frame cap: Windows tries Direct3D 11 (d3d11.dll and dxgi.dll pinned from System32 first, a failed pin skips it, no explicit unload) then the software renderer on GDI, Linux SDL''s first working renderer then software, --launcher-renderer or ALN_LAUNCHER_RENDERER=software forces software only, direct3d11 keeps software after it, unknown values are ignored and the option wins over the variable; an attempt counts only after a hidden window, the renderer, a texture upload, clear, draw and present and the Dear ImGui context and both backends, each stage failing in turn with a fake system: the attempt released before the next starts, no object left alive, none freed twice, every attempt failing leaves nothing open and lists each renderer with its stage; 20 headless open/close cycles each of Direct3D 11 (pin before the window, validated first frame, launcher textures drawn and dropped, release in order, reopened), of Direct3D 11 failing at a different stage then software, and of software recovery with Direct3D 11 broken, plus a total failure followed by a clean start: no object left alive, none freed twice, none used after release, no texture of an earlier renderer used, pinned modules never released (simulated objects: no window, no Direct3D, no driver); host steps on the real SDL and ImGui calls, release order textures, probe texture, ImGui renderer and platform backends, context, renderer, window, then SDL, a second Close does nothing; a launcher that cannot draw shows a system message box and starts no game; the launcher closes before the game starts in this process, the explain dialog uses the same host, never the game renderer; 60 Hz deadline cap independent of the display refresh (60, 59.94, 120, 144, 165 and 240 Hz VSync or none), no drift, no burst after a stall, first frame and restore drawn at once, events pumped before every frame, no spin, minimized and hidden behavior; telemetry (renderer selected with request and its source, pacing mode, loop sample, UI thread CPU share reset after a minimize and clamped, present stall, excessive rate) as tokens only, with no path or free text')
+    , @('aln-launcher-startup-tests', 'Q8M4Z launcher responsiveness: the pages-ready line names each startup step''s milliseconds, L8R5X: the interaction trace names focus, first motion, down, up, key and pad (arrival and handling), the first release with its item, disabled and popup state, the first page change and the longest UI block with its segment, once at the page change and at 10 s or on closing; the graphics card detection runs on its own thread (a click during it is applied, which a UI-thread probe cannot do), is taken without waiting, refuses a second start, and is joined before the game starts; launcher startup without Vulkan: the probe on scripted systems (loader or entry point missing, Vulkan 1.0 to 1.2, version query, no driver, instance and enumeration failures, no device, unusable devices, several cards named once) never reaches the asserting renderer instance and puts the dispatcher back; the graphics card list with its gpu_probe.pending marker (written during the probe, removed after it, a leftover one skips the probe until Detect again), software recovery never probing, out-of-range answers bounded; the probe only after three shown frames and half a second; an empty list keeps the saved card; --launcher-renderer never saved, never given to the game process, kept by an update restart; Play still checks Vulkan')
+    , @('aln-present-tests', 'presentation: swapchain image count, present mode, Gamescope detection and flip pacing; swapchain health: acquire and present results classified (success, suboptimal, out of date or lost surface, failure), a suboptimal acquire is a usable image consumed like a success (ALN-XXJJ7R), 120 persistently suboptimal frames give one recreation with none skipped, recovery and a later suboptimal allowed once more after 240 presents, suppression ends only after a clean acquire and present, a surface alternating clean and suboptimal frames recreates at most once per 240 presents, a device loss while creating the swapchain goes to the device-lost owner, out of date and window, VSync and HDR recreations are never held back, the loading frame honors a pending recreation, no device wait on the frame path; ALN-BCTMSR: the swapchain clear is skipped exactly when the blit writes every pixel (4K, 1440p, native ultrawide, Stretch) and kept for letterbox and pillarbox (16:9 on ultrawide, 4:3, the report''s 3571x2009 window), through Borderless and Windowed switches, over every surface and image ratio swept; ALN-VECBNJ: presentation unchanged by the stall diagnostics; ALN-ISSUE5: flip pacing with the 30 FPS flip filter')
+    , @('aln-frame-pacing-tests', 'GPU tick waits ending and starting on other threads at once always keep the start stamp (8 threads, the unlocked version fails it); Frame rate: presentation pacing, game speed and network work equal at every rate; repeats planned per vblank interval: exact presents a second for every setting on 60 to 240 Hz displays, 90 as 1 and 2 presents per interval with 8.33 ms gaps, gaps never shorter than the interval allows, no drift over an hour, missed repeats dropped after a late wake or stall, live rate changes; the vblank clock repays at most two periods after a stall and still averages 60 Hz on a 15.6 ms timer; the refresh follows display mode changes; ALN-U3T5UQ: under Gamescope presents never outpace the display (60, 90, 120 Hz), no repeat backlog; Issue #5: a 34 FPS game shows 30 at 30 (ALN-ISSUE5), 34 at 60, its 34 frames plus repeats at Unlimited, repeats capped at a known refresh (60 to 360 Hz) in every present mode with no guest flip dropped, 30 completes all 60 flips, frame counter and title show the game FPS before the presented rate, once-a-minute log line; Issue5Diag through the real accounting: 59.94 steps 100%, 30 slow steps 50%, 34 slow steps 56.7%, 60 FPS with Unlimited repeats 100%, no setting, display or Frame rate change alters it, fast steps drop the same lag, first line at 60 s and ten in ten minutes; ALN-BCTMSR: 39 to 47 game FPS on a 120 Hz display keep flips, steps and game speed (FPS / 59.94) at 60, 90 and 120 and while switching, repeats only fill the cadence; the GPU waits line once a minute after the Frame rate line, every tick wait attributed to its call site (not only under ALN_PERF_DIAG), ranked, zero-length waits counted, extra sites folded, concurrent waits exact, presentation frame waits, one line under the log limit; ALN-VECBNJ: the stall snapshot''s GPU probe (flip requests, draws, pipelines built, tick waits, GPU command thread idle or busy, pipeline builds running and since when, never a stale or negative age) and where each counter is fed; ALN-AWMHBY: the stepper model runs the scripts'' max frame skip 0 (one step a frame, the rest of the lag dropped, fast or slow steps alike; the engine''s default 4 only before the scripts) and the scripts'' flip rate (29.97 flips every second vblank); original 29.97 gameplay and 59.94 menus at full speed with a fixed delta per step; simulated 20, 25, 30, 40 and 60 FPS hosts: game speed is frames times step, never above real time, 29.97 never slower than 59.94 and full speed from 30; the report''s 21 to 31 FPS windows reproduced through Issue5Diag (35 to 52%) and their 29.97 outcome; menu to gameplay to menu switches keep wall-clock time with no dropped step and slow only the heavy stretch; Frame rate 30, 60, 90 and 120 on 60, 89.89 and 120 Hz show every 30 FPS flip and fill only the cadence; peers at either rate simulate the same game time; loader, Options menu and launcher wiring; ALN-FPS-UI: pacing and stepper unchanged, one Frame rate row in the launcher and the Options menu saving both keys; ALN-8EWF87: Frame rate 144 on the report''s 119.98 Hz display repeats at 120, every setting on 60 to 240 Hz displays keeps each planned repeat inside its vblank interval (never due at the next flip), a wake past the interval drops the rest; the flip stall line with the report''s counts (flips, pending, requests, last request and flip taken, presenter queue and busy time, Gamescope deferrals, display buffer label, free frame and GPU tick waits, frame rate, cadence, display), counts behind busy locks shown as unread, never a negative age; wait stamps cleared on exit, overlapping tick waits keep the first start; wiring in the driver, GPU command thread, presenter, scheduler, equeue wrapper and boot diagnostic; ALN-EXMWMN: the GPU memory fault mark brackets each read and write fault once, nests, does nothing until the VideoOut driver installs the runtime hooks or with only one hook, and every fault runs the signal handler on the faulting thread; ALN-ISSUE14: presentation rate independent of game speed; ALN-ISSUE5: Frame rate 30 shows a flip once two vblanks passed since the last one shown, so a game at 30 or below (by frame time or flip rate) is never halved (the old index rule showed 16, 20, 30, 34 and 40 FPS games at half) while a 60 FPS game still shows 30; Original 29.97 and Enhanced 59.94 on normal and slow hosts at 30, 60, 90, 120 and Unlimited on 60, 75, 90, 119.95, 120 and 144 Hz displays keep flips, steps, flip waits and game speed, repeats fill exactly the cadence and never pass the refresh; steps, new frames and presents kept apart (30 Original at Unlimited: 30 / 30 / 120); closing the window logs the minute in progress (10 s at least), answered once, bounded wait, nothing after a timeout, never after a device loss')
+    , @('aln-audio-backlog-tests', 'audio: a queue more than 100 ms above the target is stale (at the threshold normal, one byte above stale; 256 and 512 frame stereo float, 2048 frame 8-channel float, mono), invalid sizes and negative queues ignored, no wraparound, a drop resets the steering window and cadence correction and reports the dropped milliseconds, a normal queue changes nothing; runtime_audio.c contracts: check after SDL_GetAudioStreamQueued and before starvation and steering, one SDL_ClearAudioStream only for a stale queue, silence prefill, steering and starvation statistics kept')
+    , @('aln-command-snapshot-tests', 'command memory read in place, as the GPU does: late patches by the game and packets that rewrite words ahead of the command processor (top-level, nested, chained, compute DMA dispatch dimensions 0x0x0 and 8x2x8) are read; first written unread word at stream start, middle and end, sub-dword and out-of-range writes, attributed to the overlapped stream only; indirect buffer ranges validated (address 0, overflow, unmapped, partly mapped, largest IB, zero size); liverpool.cpp contracts: no submit-time copy, five validated IB sites, graphics self-writes drained before parsing continues; guest-visible completion follows the recording it reports: EOP after its draws and their host copies, WriteData and EOS after host copies and deferred signals, GPU idle only after the draw pipe drained and deferred signals ran, WAIT_REG_MEM drains before waiting on memory, and zero preparation workers disable submission copies entirely')
+)
+Add-Suite $s 'python' 'tests\display_aspect_tests.py' 'display size, aspect and ultrawide sites against the real executables'
+Add-Exes $s @(, @('aln-true-ultrawide-tests', 'True Ultrawide: 16:9, 16:10, 4:3 and 5:4 unchanged; video side fill: only title.mp4 and intro.mp4 (any case or separator), from their first frame until stop or close, and only above 16:9; splash, Sony and XDEV logos, loading, cutscenes and every other source never get it, the policy resolved when the source is added, the centred video keeps its retail pixel size, the bands equal the rest of the frame, the fill is the video''s own edge pixel at the video''s edge and fades smoothly to a dim ambient, replaces only black pixels, one value on the existing post-process pass and no second decoder; menu UI stays retail 16:9: no menu layout, curved-screen, map or camera patch exists; the in-game pause and screen-change covers (the pause dimmer, four game covers and five menu covers, plain HUD boxes) widened on their two x operands to +-4 HUD units so they reach every launcher shape up to 32:9, identified by mesh variable, calls and constants in each build, fingerprinted and unique, nothing else in the bytecode changed, requested only above 16:9, the pause foreground boxes kept inside the 16:9 area; OpenGL and Direct3D 11 are development-only (a release selects Vulkan, no build script enables the switch), so the video fill is Vulkan only; 2560x1080, 3360x1440, 3440x1440, 3840x1600, 5120x1440 and the launcher''s 21:9 and 32:9 shapes active with finite math', 500))
+
+$s = 'Controller and UI'
+Add-Exes $s @(
+    , @('aln-controller-prompts-tests', 'prompt style, patch identity and glyph table')
+    , @('aln-menu-buttons-tests', 'Asian Menu Buttons: Confirm and Cancel per build')
+    , @('aln-options-shortcut-tests', 'Issue #1 Options menu controller shortcut (L3 + R3 Original, View / Back + D-pad Up, L1 + D-pad Up, R1 + D-pad Up, Off) in controller_options_menu: a missing key or an older file keeps L3 + R3, every choice saved by the launcher reads back the same in the launcher and the video core with the other lines kept, unknown values fall back to L3 + R3, Reset and the run log; recognition per controller from button events: once per press in either order, a held chord never repeats, a partial release never re-arms, buttons of two controllers never combine, a disconnect or lost focus forgets what was held, Off never fires (an empty chord used to fire on every other event), L3 + R3 left to the game under another choice; the pad layer hides the chord from the game only once complete and each button until released, never single buttons; the Controls page text; F1, F10 and the cheats untouched; the completing press reaches neither the menu nor the game; P8K3F: routing of the chord buttons while the menu is open (a chord button held back until the chord drops it or its release lets it through as a whole press, another button''s press first, no chord across controllers, dropped on open, forget and lost focus) and the real Options menu on headless ImGui with L3 + R3: opening and closing by the chord in either order, held 40 frames or in one frame, never moves the page or the row, a partial release sends nothing, D-pad, L1 and R1 alone still navigate, two controllers never close it, an unplugged controller or lost focus leaves no gamepad key down, settings unchanged; ALN-GNXP8B: F1 Graphics has no Visual Diagnostics or Capture now row; F1 opens the Options menu as before; the Visual Diagnostics Shortcut visual_diagnostics_key on the Controls page (F3 default, F3 to F9, F12, Insert, Home, End, Page Up, Page Down, Off; keys used by controls, port hotkeys or an active developer pad recording left out); ALN-3C8F21: with ALN_PAD_RECORD set a saved F9 never toggles Visual Diagnostics (the runtime_pad.c condition, saved key unchanged), F9 toggles in normal play, the help text naming the key or saying it is disabled, one toggle per press without repeats and without the menu, Ctrl, Alt and the system key left to the system, the controller shortcut unchanged; ALN-E6B429: the help says F3 starts and stops recording, captures are automatic and the log is sent only through Bug Report')
+    , @('aln-gameplay-frame-rate-tests', 'ALN-FPS-UI: one Frame rate setting (30 Original Recommended = gameplay 30 with frame_rate 60, 60 Enhanced, 90 to 240 and Unlimited as 60 FPS gameplay with repeats): through the production flip filter and repeat cadence and the driver''s flip_rate rule, 30 Original shows 30 in gameplay and 60 in menus with no repeats, 60 Enhanced 60, 120 repeats at 120 (none on a 60 Hz display), slow games never halved at 30 Original or an older Custom 30 (ALN-ISSUE5); a fresh installation and Reset give 30 Original in the launcher, the game start and the video core''s reader; each choice saves both keys and reads back the same in all three; older files (only gameplay_frame_rate, only frame_rate, 30 gameplay at 30, 120 or Unlimited, 60 Enhanced at 30, invalid keys, CRLF) read the same in the launcher and the game, a pair no choice stores shows as Custom and is kept, 30 Original never becomes Enhanced on its own; the in-game Options menu has one Frame rate row with the launcher''s choices, presentation live, both keys saved in one write, the gameplay rate pending until a restart, a Custom pair steps to 30 Original; ALN-AWMHBY: Original unless exactly 60; ALN-ISSUE14, ALN-ISSUE5: 30 Original stays the default; settings files only in a guarded folder inside the build tree', 150)
+    , @('aln-launcher-ui-tests', 'L8R5X first interaction: on the real sidebar the first click right after the first frame selects its page at 100, 125, 150 and 225 percent and maximized, hover alone selects nothing, clicks queued behind a stall replay in order, focus lost and regained does not eat the next click, graphics card detection running in the background never holds a page change back; ALN-NOCLIP: the launcher''s real Cheats page draws seven rows with No Clip last, its Off and On kept for this launcher session and never in the settings, disabled without its verified hooks, its help naming LB + RB and Home for the ground reset and keeping the session note; launcher window: saved placement restored on any display (negative coordinates, partly visible), rejected when its display is gone or the area shrank with maximized and fullscreen kept, healed once settled, never saved while minimized, maximized or fullscreen; settings round trip, old and damaged values, failed save keeps the file; default and minimum size at 100, 150 and 225 percent; placement and display log lines; Escape and the gamepad cancel leave the Bug Report description without losing typed text (real ImGui, no window), a held Escape is one press, a pop-up closes without quitting, Quit, Alt+F4 and the close button; startup stages once each, window shown only after its first frame is presented, the graphics card probe after the loop''s frames; sidebar scrolling on TRG''s real launcher frame (patch 0019) at 100, 150 and 225 percent: no scrollbar and no scroll when every page fits, scroll range and clamps, the current page revealed when it changes or the window is resized and the scroll kept otherwise, wheel over the sidebar scrolls only it and over the page only the page, clicks on scrolled rows, arrows, Tab and Shift+Tab, D-pad and A keep the focused row in view, badge on its row, drawing clipped to the sidebar, continuous resizing, labels in the system font beside the scrollbar; Lote 11: the real Bug Report page and My reports on headless ImGui frames (loading view while the logs are listed off the UI thread, Show opens the reply first and marks only that report seen, Yes/No disabled while an answer is on its way and not kept when unreachable, Still happening offers Send a new report and the current logs, closing with work in flight)')
+)
+foreach ($choice in 'back+dpad_up', 'l1+dpad_up', 'r1+dpad_up', 'off') {
+    Add-Suite $s 'exe' 'aln-options-shortcut-tests' "P8K3F: the real Options menu on headless ImGui with ${choice}: the chord opens and closes it without moving the page or the row in either order, held or in one frame, its buttons alone still navigate, two controllers never complete it, unplug and lost focus leave no gamepad key down (Off: no pair of any choice opens it, F1 does, L1, R1 and D-pad act on their press)" @{ Args = @('--navigation', $choice); Label = " (--navigation ${choice})"; MinChecks = $(if ($choice -eq 'off') { 8 } else { 40 }) }
+}
+Add-Suite $s 'python' 'tests\controller_prompts_static_tests.py' 'Xbox and PlayStation prompt data, mapping and callout scenes'
+Add-Suite $s 'python' 'tests\prompt_language_tests.py' 'prompt glyph atlases, font cells per language and build, and DLC language independence'
+Add-Suite $s 'python' 'tests\python_bytecode_tests.py' 'isolated Python runs disable bytecode caches and prompt checks export nothing'
+Add-Suite $s 'python' 'tests\tree_snapshot_tests.py' 'working tree snapshots detect changes, errors and warnings deterministically'
+Add-Suite $s 'python' 'tools\prompts\verify_prompts.py' 'generated controller artwork, mip chain and callout anchors' @{ Args = @('--no-export') }
+
+$s = 'Game patches'
+Add-Exes $s @(
+    , @('aln-skip-intro-tests', 'Skip Intro: hook sites, state logic, input contract, startup video')
+    , @('aln-stepper-diag-tests', 'Issue #5 Issue5Diag: stepper sites of the three builds from the production fingerprints, another build''s offsets and changed code refused, unsupported build writes nothing, the hook only reads steps (+4), skips (+8), the stepper milliseconds and the step, dropped steps only from skips, bad values rejected, each report empties the window; ALN-AWMHBY: the accounting the slow-motion analysis reads (game speed = steps / (steps + skips)); ALN-ISSUE5: the same accounting behind the closing summary')
+    , @('aln-exit-game-tests', 'Exit Game: bytecode patch, hook sites, localized rows')
+    , @('aln-exit-game-menu-tests', 'Exit Game rows in the real menus of each prepared build')
+    , @('aln-store-shortcut-tests', 'PlayStation Store shortcut of UPGRADES / STATUS: only the Triangle test and the hint lookup change on 1.06, the Triangle path no longer reaches the commerce dialog and the hint is nil, 1.00 EU and 1.00 KR have none and are left untouched, any changed byte refuses the patch, Purchased Content, controller prompts, Exit Game and True Ultrawide patches unaffected')
+    , @('aln-text-fix-tests', 'ASIA/KR Portuguese Voice-Over Language text fix')
+    , @('aln-online-status-tests', 'network status box: states, colours, persistent text, texts per language, script patch per build')
+)
+
+$s = 'Cheats'
+Add-Exes $s @(, @('aln-cheats-tests', 'cheat list: Infinite Health, Infinite Ammo, Infinite Rush, Fast Cooldowns, Movement Speed (Off, 2x, 4x), Damage Multiplier (up to 100x), No Clip (ALN-NOCLIP: Off by default, session only: the launcher''s choice reaches the game started by Play in the same process or as the game process''s argument, never under Online Play, never written to alienation.ini, never forwarded from an old command line, Off at every new program start; its F10 and Options row, no marker while playing (J5Q8N), the FPS counter kept), Stealth Mode (all builds: enemy sight ignores local humans), every cheat Off by default, invalid or removed saved values (Movement 6x/10x, No Reload, Infinite Grenades, Experience Multiplier) Off or ignored; the one-shot actions Add 10 Ability Points, Level Up (+1 Level) and Add XP Multiplier (+1x), taken once per press and refused without a verified hook or under Online Play, never saved: one press is one request taken once, cleared on a start and when the menu closes, never saved, refused without a verified hook or under Online Play; F10 and Options rows in Dragon order with actions after Fast Cooldowns, then Damage Multiplier, Movement Speed and No Clip (J5Q8N), each row keeping its own cheat and the launcher keeping its order; F10 changes session-only; F1 and F10 never open together; Online Play from the settings or ALN_ONLINE turns every cheat Off and F10 into a notice; ALN-GNXP8B: the Options menu header with the capture row', 500))
+
+Add-Exes $s @(, @('aln-script-hook-tests', 'Stated bytecode cheat hooks: every registered cheat and action has a mapped site in every supported build (the inventory, not a hardcoded mask, is the source of truth); per-build site tables (health, experience bank, rush timer, weapon magazine, locomotion speed, equipment refill, ability charge, XP tick, level check, ability point counts, enemy HP step, stealth) verify exact, unique, on an instruction boundary and distinct, the name table within its total count; names compared as VM heap strings; the handler acts only for a local human AN.Player.Player_Character (slots 0 to 3) or a weapon it owns, resumes the original opcode and does nothing under Online Play; equipment refill faster but capped per second of game time and the ability charge filled over half a second of game time, the same at 30 and 60 FPS gameplay (the previous per-frame cap and step fail it), filled to exactly 1.0 only while charging; Level Up meets the game threshold once, not at the cap and not twice for one press; Add 10 Ability Points adds 5 per tree to the HUD cache and to every later count; Add XP Multiplier raises the game''s own `_money.pocket_multiplier` to the next whole number (the HUD and the XP award read that same field; the cap rises with it; once per local human; pocket mode refused; no host-side multiplication); Damage multiplies only the HP loss of an enemy hit whose attacker resolves to a local human (gun, grenade, ability), lethal in one hit, never enemy, hazard, remote player, unresolved or player targets; traps of the real blocks resolve to their own site; the table stub sends the trap opcode itself to the original handler; ALN-A7D392: Movement Speed Off, 2x and 4x in any order and while moving give the games own factor times the multiplier, never compounded, per local player, nothing Online; the transition line once per change; No Clip measures walking at any multiplier per unit of the games factor (alienation_262: never measured at 2x, the free-movement base at Off), follows an ended boost and slowing armor, and both cheats off in either order give normal walking', 300))
+
+$s = 'Cheats Stealth'
+Add-Suite $s 'exe' 'aln-script-hook-tests' 'Stealth Mode: the player stealth update site in all three builds verifies, survives Exit Game and traps in the stream, then overrides `_stealth.invisible` only for local humans, never for remote players, other machines, non-bool values or under Online Play; the same field is what the enemy sight filters read' @{ Args = @('--stealth'); Label = ' (--stealth)'; MinChecks = 60 }
+
+$s = 'Cheats No Clip'
+Add-Suite $s 'exe' 'aln-script-hook-tests' 'ALN-NOCLIP: No Clip through the real trap handlers on the player''s free-movement handler (`wallhack`) and its ground probe, in a world model with floors, a ramp, stairs, a thick wall the probe does not see, a ground-layer crate stack, a pit, a ground-layer train and a 20 high wall, a hole and the level edge, the handler''s own speed ramp and step (10 * delta_t * move_speed * ramp), and a body that floors hold and walls stop (a keyframed body gets no floor and sinks: the alienation_223 mechanism, which the model reproduces): Off, walls and floors hold; On, the stick moves the character through the wall both ways on the floor, never above or below it, the rigid body never touched; M4V8Q (alienation_233): free movement at the character''s measured walking speed for every stick strength at 30, 60 and 120 FPS (the handler''s ramp divided out), steady at the handler''s base when nothing was measured, the walking speed measured only from steady normal movement; the crate stack, the pit, the train and the wall crossed at the character''s own height, never climbed or dropped into, stairs and the ramp followed gradually; a hole and the level edge hold the character on the last ground with the marker kept there; Off inside the crate stack, the train or the wall or over the pit returns first to the last spot the body held on ground at its height; Off inside a wall the probe does not see (thrown out or stuck) restores the last spot that held, then the enable spot when that one cannot hold the body, only at its height, then watches it again; the real handler''s step, ramp and probe in all three builds; these scenarios fail against the previous controller; K7M3V (alienation_234): free movement''s own fall_through drop (1.06, KR: a 10 unit teleport after every placement over a pit trigger) skipped while No Clip moves Player 1, a solver push down while crossing the train undone in place by the next placement, R6H9T (alienation_235): the body read a physics step after each placement a steady 0.50 to 0.58 under the held height for 3 s over a pit at Movement Speed 1x, 2x and 4x is one step of a steady speed, not a fall: the crossing goes on with no return and no marker reset (fails against the K7M3V controller), Off over the pit still returns first to the last ground; the character goes back to the last safe ground only when the body gets 0.5 further under than its least offset since it went under (a fall), checked every 0.5 s, a long frame never counts, one line for the steady offset and one for the fall with the held height, the body, both offsets and the ground; No Clip with Movement Speed Off, 2x and 4x at 30, 60 and 120 FPS and partial and full stick moves the measured walking speed times the multiplier, changed at once in both directions, steady for 3 s, the same after Off and On at 4x, and walking at 2x or 4x is never measured as the base; Movement Speed in each prepared build reaches beh_vel and the routine that calls rigidbody_set_vel; the real fall-through branch and its teleport in 1.06 and KR, none in 1.00; these scenarios fail against the M4V8Q controller; the alienation_223 sequence; under the ground while on is put back; rapid toggling; death, vehicle, climb, vault, grab, ragdoll, drop pod and teleport; level change and a second machine; Player 1 only; invalid coordinates and probe values refused; the real scripts of all three builds as the game loads them: the loader''s walk meets exactly the original native calls, so alienation_229''s rewrite of the getv wallhack operand (09 47 47) cannot happen, and the sites that would move that walk are trapped live after the first trap (fails with every trap in the stream, as before); movement reports; the flow counts (block entered, marker stores that move it, probes, hits, accepted placements) on every free-movement frame; the one snapshot line after movement blocked naming the stage that stops the character, only from what the counts show: alienation_227 (every checkpoint hands the interpreter its original opcode with registers, VM stack and PC untouched, On and Off; a checkpoint counts its arrival before reading the stack; execution ending before getv, true or eq names that instruction; the live bytes compared with the patched script), alienation_226 (no count at either checkpoint is ENTRY_NOT_OBSERVED, never CONDITION_FALSE; a false test that ran counts skips; checkpoints run only by another machine; checkpoints not trapped), alienation_225 (the block''s own test never passing, the block stopping before its marker store, another machine never counted) and alienation_224 (a solid pushing the placed body back, a request the physics sync never applies, an unreadable body); the body native and its failures; the manual ground reset (LB + RB on Player 1''s controller or Home on the keyboard, once per press with release debounce, Home left to Visual Diagnostics when it owns that key): under a crate''s top and high above the floor the next probe places the character on that ground with its horizontal position, the marker and held height follow, a stale fall is cleared, and no ground leaves the character alone without queueing the last good spot; Online Play; site tables; the real wallhack handler, ground branch and its two paths in all three builds' @{ Args = @('--noclip'); Label = ' (--noclip)'; MinChecks = 6000 }
+
+$s = 'Cheats 4-player local co-op'
+Add-Suite $s 'exe' 'aln-script-hook-tests' 'Local slots 1-4 on the real trap handlers: Health, Ammo, Rush, Fast Cooldowns, Movement Speed and Damage reach every local human, never AI, remote, enemy, empty or unreadable players; Level Up and Add XP Multiplier delivered once per slot in any order, level cap, stale slots; Add 10 Ability Points Player 1 only; Online lockout, also mid-round' @{ Args = @('--coop'); Label = ' (--coop)'; MinChecks = 500 }
+Add-Suite $s 'exe' 'aln-cheats-tests' 'Local slot model, action round and observed-slot rules, ALN_ONLINE and the saved Online setting lock the runtime' @{ Args = @('--coop'); Label = ' (--coop)'; MinChecks = 100 }
+
+$s = 'Save data'
+Add-Exes $s @(, @('aln-savedata-tests', 'save create, overwrite, recovery, profile isolation, four local users mounted at once; a failed mount logs one line with the save name (printable, invalid names withheld), call, error, mode, reason and host error, keeps the error the game gets, and a successful mount logs no failure; ALN-VECBNJ: on a controlled clock a 5 s fsync gives one summary line per save (operation, total, slowest phase, mount, game, commit, lock wait, files, bytes; no contents, no paths), the watchdog''s report names the phase it is stuck in and never waits for the save lock, twenty repeated saves commit once each, a mount names its time only from 250 ms, a failed file sync keeps the previous save and reports it, a failed swap is finished by a later mount, two threads contending for the save lock both finish with the wait measured, the save APIs mark the calling guest thread only while inside; the test root guard refuses empty, relative, dot, .git, .claude, repository, parent, build folder and junction or link paths', 390))
+Add-Exes $s @(, @('aln-stall-diag-tests', 'ALN-VECBNJ: the stall watchdog over the real save data layer on a controlled clock: an hour of steady flips prints nothing, a stall inside a 6 s save commit gives one snapshot naming the game thread in save data unmount, the file sync phase and an idle GPU, a stall while the GPU builds pipelines during combat names the busy GPU side and no save, every stall reports when flips resume and how long they stopped, six snapshots at most and nothing after, each snapshot six lines plus its end; ALN-8EWF87: a flip event queue wait that times out after 2.4 s with no guest flip reports at once from the waiting thread (VideoOut state, GPU progress, thread waits) before the game''s own assertion can stop it; short waits, a wait during which a flip arrived, another queue and waits before the first flip report nothing; two reports at most', 30))
+
+$s = 'DLC'
+Add-Exes $s @(, @('aln-content-tests', 'DLC runtime: 19 add-ons, enumeration bounds, per-label lookup, mounts, remount idempotence, read-only, traversal, quiet queries and saves unchanged', 100))
+Add-Suite $s 'exe' 'aln-content-tests' 'DLC runtime with zero add-ons' @{ Args = @('--empty'); Label = ' (no DLC)'; MinChecks = 10 }
+Add-Suite $s 'exe' 'aln-content-tests' 'Tearaway startup entitlement refresh without DLC' @{ Args = @('--startup-refresh'); Label = ' (trophy initialization)'; MinChecks = 18 }
+Add-Suite $s 'exe' 'aln-content-tests' 'DLC runtime with one add-on' @{ Args = @('--one'); Label = ' (1 DLC)'; MinChecks = 15 }
+Add-Suite $s 'exe' 'aln-content-tests' 'DLC runtime at the 256 add-on limit' @{ Args = @('--limit'); Label = ' (256 DLC)'; MinChecks = 250 }
+Add-Suite $s 'exe' 'aln-content-tests' 'DLC runtime survives a full system-event queue' @{ Args = @('--queue-full'); Label = ' (queue full)'; MinChecks = 100 }
+Add-Suite $s 'exe' 'aln-addon-install-tests' 'DLC catalog (18 add-ons with Commando Voice, 3 bundles refused), launcher list equal to what the runtime registers (uncatalogued folders such as ANCOMMSMSGPACK01 never active), damaged packages and a held file refused without a change, unknown-DLC diagnostics, staging/idempotence, folder batch, safe removal, SupportedBuilds/language parity, startup logging, launcher DLC page contract and optional real packages' @{ DlcPackages = $true; MinChecks = 200 }
+
+$s = 'Local multiplayer'
+Add-Exes $s @(, @('aln-local-pad-tests', 'one to four virtual gamepads: user and pad mapping, join order, disconnect, reconnect, slot reuse, fifth refused; Issue #2: left stick diagonals keep both axes (every direction, half and asymmetric deflection, dead zone edge, 10,000 held samples, X/Y event order, 45 degree circle, players 1 and 2) and keyboard stick keys; PadDiag log lines: controller metadata, bounded left-stick capture classifying stable, source-side and guest-side alternation, no log spam over 10,000 reads, per-pad isolation and reset; user gamecontrollerdb.txt in fresh processes on real SDL virtual joysticks: a missing file is silent, an unreadable or mapping-less file is one concise line and startup goes on, a valid file turns unmapped joysticks into gamepads before the first enumeration and loads once, players 1 to 4 take them in slot order, SDL_GAMECONTROLLERCONFIG keeps priority for its GUID, a repeated GUID takes the later line, read-only and unreadable files; joysticks without a mapping are logged once per connection (second joystick, reconnect, connect cycles, control characters, no VID:PID, 20 at once: 16 lines and none per scan) and never for mapped pads; Issue #1: the Options menu controller shortcut through the real pad layer for every choice: single buttons and other pairs reach the game, the complete chord is hidden per controller and each button until released (no phantom press after a partial release or after the menu closes), L3 + R3 reach the game under another choice or Off, two controllers never combine, an unplugged controller''s slot forgets it; No Clip''s manual ground reset through the same pad layer: Player 1''s LB + RB asks once per press and is hidden only after No Clip accepts it, each button until released, individual shoulders and other controllers untouched, No Clip off passes the chord through, Home asks once and yields to Visual Diagnostics when it owns the key', 80000))
+
+$s = 'Online multiplayer'
+Add-Exes $s @(
+    , @('aln-np-tests', 'local NP identity, account checks and network state')
+    , @('aln-online-view-tests', 'launcher Online page model: connection status, friends, invitations, public rooms')
+)
+Add-Suite $s 'script' 'tests\online_instance_tests.ps1' 'online instance script (static)' @{ Host = $hostExe }
+if ($pwsh -and $pwsh.Source -ne $hostExe) {
+    Add-Suite $s 'script' 'tests\online_instance_tests.ps1' 'the same under PowerShell 7 (long path scenario)' @{ Host = $pwsh.Source; Label = ' (PowerShell 7)' }
+} elseif (-not $pwsh) {
+    Add-NotRun $s 'online instance script under PowerShell 7' 'PowerShell 7 (pwsh) is not installed: winget install Microsoft.PowerShell'
+}
+Add-Suite $s 'hle' 'aln-incident-upload-tests' 'ALN-YB9NZA: the launcher uploads a report and its crash dump under one Report ID on a loopback lobby; log-only, unsendable dump, resumed retry and receipt guard; a dump changed before filing or before a retry is not sent; Lote 11: a test request asked through the lobby''s /admin API and answered by the launcher code (no request yet, wrong receipt, first answer final, safe retry, already answered, new revision, lost reply recovered by the next check, dashboard shows the same answer, deleted report); R11H8M: downgrade and upgrade through the old My reports code with the lobby asking, answering, asking again and fixing, receipt still valid'
+Add-Suite $s 'hle' 'aln-online-hle-tests' 'Matching2 rooms of 2, 3 and 4 players with a full mesh of peers, four-player invitations, launcher Accept and play, sessions, relay and DGRAM_P2P on a loopback lobby; ALN-YB9NZA: the game joining a squad already in a mission'
+
+$s = 'Online Worker'
+Add-Suite $s 'node' 'server\lobby (npm test)' 'the whole Worker suite (ALN-E6B429: 128 KiB log_text in UTF-8 bytes, 288 Ki character frame for incident.file only, 0.2.1 64 KiB reports, exact 65535/65536/65537 and 131071/131072 byte payloads stored and downloaded byte for byte, one byte above 128 KiB refused without truncation, the serialized frame measured apart from the log byte limit, oversized and malformed frames refused; ALN-YB9NZA: crash dump upload, storage, admin metadata and download; Lote 11: Awaiting player test, incident.feedback with receipt, revision, first answer final, stale and already answered, its own rate limit, additive migration of old status rows, delete removes the answer, dashboard Player feedback column, filter, detail and New count): protocol, friends, rooms, sessions, relay, edge and ingress abuse protection, hibernation, write budgets, diagnostics, admin data (in memory, no network)'
+Add-Suite $s 'node' 'server\lobby admin page' 'ALN-ADMINNAV: Bugs list columns, status and feedback badges, grouped filters, Back to report list returning to the exact row with page, list and sideways scroll, filters kept, after Save status, a report hidden by its filter, deleted or gone after Refresh, keyboard focus, sign out, unchanged admin API and Dashboard; with the existing dashboard and report tests' @{ Files = @('test/admin_nav.test.js', 'test/dashboard.test.js', 'test/incidents.test.js') }
+Add-Suite $s 'check' 'Worker protection wiring' 'every abuse-protection test file exists and npm test runs them; limiter binding, unique namespace, ping auto-response and edge gate in the sources' @{ Run = 'Test-WorkerWiring' }
+# The Wrangler already installed, as its JavaScript entry point, or $null; never installs one.
+function Get-WranglerScript {
+    $command = Get-Command wrangler -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { return $null }
+    $script = Join-Path (Split-Path -Parent $command.Source) 'node_modules\wrangler\bin\wrangler.js'
+    if (Test-Path -LiteralPath $script -PathType Leaf) { return $script }
+    return $null
+}
+if (Get-WranglerScript) {
+    Add-Suite $s 'check' 'Worker on workerd (Durable Object SQLite)' 'R11H8M: wrangler dev --local from copies in a temporary folder: reports filed on the Worker before Lote 11 (3a255ef) migrate to this one, keep every field and status, take a test answer (safe retry, already answered, stale, wrong receipt), survive two restarts and a delete; the Wrangler configuration of this PC is untouched' @{ Run = 'Test-WorkerDurableObject' }
+} else {
+    Add-NotRun $s 'Worker on workerd (Durable Object SQLite)' 'Wrangler installed on this PC (npm install -g wrangler); nothing is installed for you'
+}
+
+$s = 'Packaging and install'
+Add-Suite $s 'exe' 'aln-game-install-tests' 'Install game and Reinstall game (PKG, external extracted folder, game\extracted and game\prepared sources) and Install update: EUR base and 1.06, complete package, ASIA/KR base, refusals, staging/backup/image/ancestor overlap and unsafe destination paths; ALN-R8P4L: version management (a ready complete 1.06 behind an active 1.00 is activated by Install update, replaced only when confirmed, switching versions copies nothing, Remove update only with a ready base, interrupted swaps put back, locked files, DLC follows the active version, saves and DLC kept); ALN-ISSUE15: synthetic fixtures shared with RecompLauncher setup (tests\install_fixtures.h)' @{ Packages = $true }
+Add-Suite $s 'exe' 'aln-build-diagnostics-tests' 'unsupported builds (D10B7C): identification, SELF/ELF layout, modules and the in-memory image, production locators and verifiers on synthetic images, stream.dat blocks and bytecode, safe reads (links, traversal, limits, cancel), the report through Bug Report, refusal without writing; the prepared builds and real packages as positive controls' @{ Packages = $true }
+Add-Suite $s 'exe' 'aln-update-tests' 'updater (no network); a link planted in the staging folder, or a file already in it, never receives an archive file and fails the staging checks; address policy: hosts, ports, user info and dot segments that would leave the release prefix; ALN-ISSUE15: recomplauncher.json accepted at the release root only, the repository manifest staged unchanged, installed with saves and settings kept'
+Add-Suite $s 'exe' 'aln-update-network-tests' 'Q8M4Z launcher responsiveness: the stale update workspace cleanup runs off the caller''s thread (a slow one never delays the controller built before the launcher''s first frame), is joined and stopped with the controller (nothing removed after it is destroyed) and an exception in it ends nothing and still removes only stale trg-update-* folders of an isolated temporary root; updater on a loopback server: no release yet (404), failures, stalls, redirects, retries, production address and asset names; transient and final statuses without automatic retry, Content-Length (exact, missing, short, chunked, cut) and byte limits, silent and dripping servers against the total timeout, cancel and controller teardown mid-transfer, .part never replacing the previous file, caller headers kept from other origins, large redirect bodies; Linux: curl ignores .curlrc, curl exit 0 without an HTTP status refused, poll() errors and interruptions with curl killed and reaped, private workspace'
+Add-Suite $s 'exe' 'aln-update-helper-tests' 'update helper'
+Add-Suite $s 'python' 'tests\release_contract_tests.py' 'one version source, updater address and asset names, desktop entry, AppStream metadata, packager lists and compiled-in licence texts, LGPL FFmpeg pin, release notes (ALN-ISSUE15: packagers changed)'
+Add-Suite $s 'python' 'tests\release_config_tests.py' 'official packagers build Release and keep the RelWithDebInfo development default; CMakeLists.txt sets Release to the tested -O2 -g -DNDEBUG with fixed debug paths and never -O3; the Release gate rejects the wrong configuration, another optimization level, no -g, unfixed debug paths and pending work (the shell gate is exercised on Linux)'
+Add-Suite $s 'script' 'tests\release_config_tests.ps1' 'the Release packaging gate: the CMake cache, compiler/linker commands and pending work decide; RelWithDebInfo, stale builds, -O3 or another optimization level, a build without -g or without fixed debug paths, and Windows compile commands without -fstack-protector-strong are refused; the release check''s PE protections (ASLR, DEP, high-entropy ASLR where required, GUI subsystem, asInvoker in the game''s manifest, no writable and executable section) and the game staged without a debug link, debug sections, COFF string table or data after its sections' @{ Host = $hostExe }
+Add-Suite $s 'script' 'tools\test-release-check.ps1' 'release checker: a clean folder and ZIP pass; game data, player data, logs, updater leftovers, missing licence files, debug markers and local paths are refused; ALN-ISSUE15: recomplauncher.json required at the root (folder and ZIP), the repository copy byte for byte, format 1, no other JSON' @{ Host = $hostExe }
+Add-Suite $s 'script' 'tests\release_inputs_tests.ps1' 'reviewed AppImage runtime: the pinned runtime from the cache or an import, never another file; same pins and patch as the sibling ports' @{ Host = $hostExe }
+
+$s = 'RecompLauncher'
+Add-Suite $s 'exe' 'aln-recomplauncher-tests' 'ALN-ISSUE15: data folder from RECOMPLAUNCHER_DATA (validated, refused when unusable, native folders unchanged without it), headless setup through the production installer (base, complete package, optional update, extracted folder, ALN-R8P4L: an inactive complete package activated by the update step, refusals, failure and cancellation keep the installed game, nothing in the release folder), settings round trip, built-in updater off under RecompLauncher; ALN-FPS-UI: the manifest''s Frame rate choices store both keys exactly as the launcher does, and RecompLauncher''s reading of older files (a missing key from the manifest defaults) picks the choice the launcher shows, or Custom in both'
+Add-Suite $s 'python' 'tests\recomplauncher_manifest_tests.py' 'RecompLauncher schema, programs, setup, Play and tearaway.ini settings for Tearaway Unfolded. Presentation rate matches the in-game and launcher choices and only writes frame_rate; save allowlist, requirements, Windows ZIP and AppImage placement (always, the repository copy); K7R2M: the v0.1.0/v0.1.1 updaters (git tags) refuse only the manifest of the release ZIP, in staging, and v0.2.0 accepts it'
+
+if ($Release) {
+    $s = 'Release artifacts'
+    Add-Suite $s 'check' 'Windows package' 'dist\ folder verified again, ZIP entries equal to it, .zip.sha256 matches' @{ Run = 'Test-WindowsRelease' }
+    Add-Suite $s 'check' 'Linux AppImage' 'AppImage type 2 header, .AppImage.sha256 matches, symbols kept outside' @{ Run = 'Test-LinuxRelease' }
+} else {
+    Add-NotRun 'Release artifacts' 'Windows package and Linux AppImage in dist' 'run tools\package-release.ps1, then tools\test.ps1 -Release'
+}
+
+$s = 'Final static checks'
+Add-Suite $s 'script' 'tests\gate_tests.ps1' 'this script: parses, derives every path from the repository, runs from any folder, propagates a failing npm test, reports a missing build folder and a filter that matches no suite' @{ Host = $hostExe }
+Add-Suite $s 'check' 'repository hygiene' 'no markers, local paths, secrets, logs, saves, game data or build output in tracked or new files' @{ Run = 'Test-Hygiene' }
+Add-Suite $s 'check' 'every test is wired in' 'each CMake test target, test script and test source is run by this script or excluded with a reason' @{ Run = 'Test-Coverage' }
+Add-Suite $s 'check' 'git diff --check' 'no whitespace errors or conflict markers in the changes, staged or not, nor in new files' @{ Run = 'Test-GitWhitespace' }
+Add-Suite $s 'check' 'working tree unchanged' 'the run changed no tracked or untracked file and no staged change' @{ Run = 'Test-TreeUnchanged' }
+
+# Test targets the CMake generator may define that this Windows script deliberately does not run.
+$excludedTargets = @{
+    'aln-runtime-tests' = 'Linux only (memory and fiber layers); the Windows counterpart is aln-memory-windows-tests'
+    'aln-fault-signal-tests' = 'Linux only (native fault handler ending by its signal); the Windows counterpart is aln-crash-guard-tests'
+}
+
+$allSuites = $suites.ToArray()
+if ($Filter) {
+    $suites = New-Object System.Collections.Generic.List[object] (, @($suites | Where-Object { "$($_.Section) $($_.Name) $($_.Description)" -like "*$Filter*" }))
+}
+
+if ($List) {
+    foreach ($group in ($suites | Group-Object Section)) {
+        Write-Host "==> $($group.Name)" -ForegroundColor Cyan
+        foreach ($suite in $group.Group) { Write-Host ('  {0,-44} {1}' -f ($suite.Name + $suite.Options['Label']), $suite.Description) }
+    }
+    Write-Host ("{0} suites" -f $suites.Count)
+    exit 0
+}
+if ($suites.Count -eq 0) {
+    Write-Host "No suite matches '$Filter' (one wildcard pattern; -List shows the names)." -ForegroundColor Red
+    exit 1
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Running things
+# ---------------------------------------------------------------------------------------------------------------------
+. (Join-Path $root 'tests\support\test_temp_dir.ps1')
+$fixture = New-TestTempDirectory 'aln-test' $root
+$tempDir = $fixture.Path
+
+function ConvertTo-CmdArg([string]$Text) {
+    if ($Text -eq '' -or $Text -match '[\s"&|<>^()]') { return '"' + ($Text -replace '"', '""') + '"' }
+    return $Text
+}
+
+$script:WaitHook = $null
+$script:LiveProcess = $null
+
+function Stop-LiveProcess {
+    $process = $script:LiveProcess
+    $script:LiveProcess = $null
+    if (-not $process) { return }
+    try { if (-not $process.HasExited) { & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null; $process.WaitForExit(5000) | Out-Null } } catch { $null = $_ }
+}
+
+# Runs a program with stdout and stderr merged in order into a file, a timeout and no window; returns the exit code and lines.
+# While it runs, $script:WaitHook gets the output file every 250 ms.
+function Invoke-Process([string]$File, [string[]]$Arguments = @(), [string]$WorkDir = $root, [int]$TimeoutSec = 900) {
+    $out = Join-Path $tempDir ('out-{0}.txt' -f [guid]::NewGuid().ToString('N'))
+    $command = (@($File) + $Arguments | ForEach-Object { ConvertTo-CmdArg $_ }) -join ' '
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $env:ComSpec
+    $info.Arguments = '/d /s /c "{0} > "{1}" 2>&1"' -f $command, $out
+    $info.WorkingDirectory = $WorkDir
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $process = [System.Diagnostics.Process]::Start($info)
+    $script:LiveProcess = $process
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $timedOut = $false
+    while (-not $process.WaitForExit(250)) {
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSec) {
+            $timedOut = $true
+            & taskkill.exe /PID $process.Id /T /F 2>&1 | Out-Null
+            $process.WaitForExit()
+            break
+        }
+        if ($script:WaitHook) { & $script:WaitHook $out }
+    }
+    $script:LiveProcess = $null
+    $code = $process.ExitCode
+    $process.Dispose()
+    $lines = @()
+    if (Test-Path -LiteralPath $out) {
+        $text = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8)
+        if ($text.Length -gt 0) { $lines = @($text -split "\r?\n") }
+        if ($lines.Count -gt 0 -and $lines[-1] -eq '') { $lines = @($lines[0..($lines.Count - 2)]) }
+        Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    }
+    if ($timedOut) { $lines += "TIMEOUT: stopped after $TimeoutSec s"; $code = 124 }
+    return [pscustomobject]@{ Code = $code; Lines = $lines }
+}
+
+function New-Result([int]$Code, [string[]]$Lines) { return [pscustomobject]@{ Code = $Code; Lines = @($Lines) } }
+
+$script:VenvPython = $false
+function Get-VenvPythonOrNull {
+    if ($script:VenvPython -eq $false) {
+        $script:VenvPython = $null
+        $python = Get-VenvPython
+        if ($python) {
+            $statement = 'import ' + (@($script:PythonPackages.Keys) -join ', ')
+            $probe = Invoke-Process $python @('-I', '-B', '-c', $statement) $root 120
+            if ($probe.Code -eq 0) { $script:VenvPython = $python }
+        }
+    }
+    return $script:VenvPython
+}
+
+function Get-GitLines([string[]]$Arguments) {
+    $result = Invoke-Process 'git' (@('-C', $root) + $Arguments) $root 120
+    return $result
+}
+
+# --- checks --------------------------------------------------------------------------------------------------------
+
+function Test-GameData {
+    if ($SkipGameData) { return New-Result 0 @('skipped: -SkipGameData, the suites that read game\prepared run without the real builds') }
+    $missing = @()
+    foreach ($build in $gameBuilds) {
+        foreach ($file in 'eboot.bin', 'stream.dat') {
+            if (-not (Test-Path -LiteralPath (Join-Path $root "game\prepared\$build\$file") -PathType Leaf)) { $missing += "game\prepared\$build\$file" }
+        }
+    }
+    if ($missing) {
+        return New-Result 1 (@('The prepared game builds these suites read are not installed:') + ($missing | ForEach-Object { "  $_" }) +
+            'Install the games from the launcher (Install game...), or run with -SkipGameData to run without them.')
+    }
+    return New-Result 0 @("$($gameBuilds.Count) builds prepared")
+}
+
+function Test-Coverage {
+    $problems = New-Object System.Collections.Generic.List[string]
+    $runTargets = @($allSuites | Where-Object { $_.Kind -in 'exe', 'hle' } | ForEach-Object { $_.Name })
+    $known = @()
+    $skipped = @()
+    if ($script:NinjaReady) {
+        $targets = Invoke-Process 'ninja' @('-C', $buildDir, '-t', 'targets', 'all') $root 120
+        if ($targets.Code -ne 0) { return New-Result 1 (@('ninja could not list the targets:') + $targets.Lines) }
+        $known = @($targets.Lines | ForEach-Object { if ($_ -match '^(aln-[A-Za-z0-9-]+-tests):') { $Matches[1] } } | Sort-Object -Unique)
+    } else {
+        $skipped = @('skipped: no configured build folder or toolchain, so the CMake test targets were not compared (tools\build.ps1 configures it)')
+    }
+    foreach ($target in $known) {
+        if ($runTargets -notcontains $target -and -not $excludedTargets.ContainsKey($target)) {
+            $problems.Add("test target $target is not run by tools\test.ps1 (add it, or exclude it with a reason)")
+        }
+    }
+    $listed = @($allSuites | ForEach-Object { $_.Name })
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File | Where-Object { $_.Extension -in '.py', '.ps1' })) {
+        if ($listed -notcontains "tests\$($file.Name)") { $problems.Add("tests\$($file.Name) is not run by tools\test.ps1") }
+    }
+    $cmake = (Get-Content -Raw -LiteralPath (Join-Path $root 'CMakeLists.txt')) + (Get-Content -Raw -LiteralPath (Join-Path $root 'launcher\CMakeLists.txt'))
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File | Where-Object { $_.Name -match '_tests\.(c|cpp)$' })) {
+        if (-not $cmake.Contains("tests/$($file.Name)")) { $problems.Add("tests\$($file.Name) belongs to no CMake test target") }
+    }
+    if ($problems.Count) { return New-Result 1 @($problems) }
+    $excluded = @($known | Where-Object { $excludedTargets.ContainsKey($_) })
+    $summary = if ($known.Count) { "$($known.Count - $excluded.Count) CMake test targets, all run" } else { 'test scripts and sources all run' }
+    return New-Result 0 (@($summary) + $skipped + ($excluded | ForEach-Object { "excluded $_ : $($excludedTargets[$_])" }))
+}
+
+function Test-WorkerDurableObject {
+    $problem = Get-NodeProblem
+    if ($problem) { return New-Result 1 @($problem) }
+    return Invoke-Process 'node' @('--no-warnings', (Join-Path $root 'tests\worker_do_migration_tests.mjs'), (Get-WranglerScript)) $root 600
+}
+
+function Test-WorkerWiring {
+    $lobby = Join-Path $root 'server\lobby'
+    $problems = New-Object System.Collections.Generic.List[string]
+    $package = Get-Content -Raw -LiteralPath (Join-Path $lobby 'package.json') | ConvertFrom-Json
+    if ($package.scripts.test -notmatch 'test/\*\.test\.js') { $problems.Add('server\lobby\package.json: "test" no longer runs test/*.test.js, so new test files would be skipped') }
+    foreach ($name in 'abuse', 'ingress', 'worker', 'relay', 'lobby', 'sessions', 'write_budget', 'metrics', 'public_lobby') {
+        if (-not (Test-Path -LiteralPath (Join-Path $lobby "test\$name.test.js") -PathType Leaf)) { $problems.Add("server\lobby\test\$name.test.js is missing") }
+    }
+    $toml = Get-Content -Raw -LiteralPath (Join-Path $lobby 'wrangler.toml')
+    $namespace = $null
+    if ($toml -notmatch 'name = "WS_UPGRADE_LIMITER"') { $problems.Add('wrangler.toml: the WS_UPGRADE_LIMITER rate limit binding is missing') }
+    if ($toml -notmatch 'simple = \{ limit = 30, period = 60 \}') { $problems.Add('wrangler.toml: the upgrade limit is not 30 per 60 seconds') }
+    if ($toml -match 'namespace_id = "(\d+)"') { $namespace = $Matches[1] } else { $problems.Add('wrangler.toml: the rate limit has no namespace_id') }
+    if ($namespace -in '1001', '2002', '3003') { $problems.Add("wrangler.toml: namespace_id $namespace belongs to another project's lobby") }
+    $worker = Get-Content -Raw -LiteralPath (Join-Path $lobby 'src\worker.js')
+    if (-not $worker.Contains("new WebSocketRequestResponsePair('ping', 'pong')")) { $problems.Add('worker.js: the ping/pong Hibernation auto-response is missing') }
+    if (-not $worker.Contains('handleUpgrade(request, env, stub)')) { $problems.Add('worker.js: upgrades no longer pass the edge limiter') }
+    if ($problems.Count) { return New-Result 1 @($problems) }
+    return New-Result 0 @("limiter 30 per 60 s, namespace $namespace, ping auto-response, edge gate and 9 protection test files present")
+}
+
+# Files that name the markers and paths on purpose: the release checkers and their tests, and docs of what they refuse.
+$hygieneNamedBy = 'docs/LINUX.md', 'docs/release.md', 'tests/release_contract_tests.py', 'tools/check-release-folder.ps1',
+    'tools/package-linux.sh', 'tools/test-release-check.ps1', 'tools/test.ps1', 'tests/gate_tests.ps1'
+
+function Test-Hygiene {
+    $problems = New-Object System.Collections.Generic.List[string]
+    $tracked = @((Get-GitLines @('ls-files')).Lines | Where-Object { $_ })
+    $untracked = @((Get-GitLines @('ls-files', '--others', '--exclude-standard')).Lines | Where-Object { $_ })
+    $files = @($tracked + $untracked | Sort-Object -Unique)
+    if (-not $files.Count) { return New-Result 1 @('git listed no files: is this a git checkout?') }
+    $forbidden = '(?i)^(game|user|cache|logs|build|dist|out)/|\.(log|pkg|prx|sprx|self|elf|cpk|psarc|trp|pem|pfx|sav)$|(^|/)(eboot\.bin|\.env|\.dev\.vars|stream\.dat)$|(^|/)(node_modules|\.wrangler)/'
+    foreach ($relative in $files) { if ($relative -match $forbidden) { $problems.Add("${relative}: game data, logs, saves, build output, secrets or tool state do not belong in the repository") } }
+    $textual = '.c', '.h', '.cpp', '.inc', '.py', '.ps1', '.sh', '.js', '.mjs', '.md', '.txt', '.json', '.cmake', '.toml', '.yml', '.in', '.desktop', '.xml'
+    $markers = 'DEBUG_SAULO', 'PRIVATE KEY-----'
+    $absolute = '(?i)\b[A-Z]:\\(Users|VisualStudio)\\'
+    $secret = 'ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{20,}|sk-[A-Za-z0-9]{32,}'
+    $checked = 0
+    foreach ($relative in $files) {
+        if ($textual -notcontains [IO.Path]::GetExtension($relative).ToLowerInvariant()) { continue }
+        $path = Join-Path $root $relative
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $checked++
+        $named = $hygieneNamedBy -contains $relative
+        $number = 0
+        foreach ($line in [IO.File]::ReadAllLines($path)) {
+            $number++
+            if (-not $named) {
+                foreach ($marker in $markers) { if ($line.Contains($marker)) { $problems.Add("${relative}:${number}: $marker") } }
+                if ($line -match $absolute) { $problems.Add("${relative}:${number}: a path of one machine: $($Matches[0])") }
+            }
+            if ($line -match $secret) { $problems.Add("${relative}:${number}: looks like a credential") }
+        }
+    }
+    if ($problems.Count) { return New-Result 1 @($problems | Select-Object -First 40) }
+    return New-Result 0 @("$checked text files and $($files.Count) paths clean")
+}
+
+function Get-ReleaseName {
+    $cmake = Get-Content -Raw -LiteralPath (Join-Path $root 'CMakeLists.txt')
+    if ($cmake -notmatch '(?m)^project\(tearaway_unfolded VERSION ([0-9]+\.[0-9]+\.[0-9]+)') { return $null }
+    return "TearawayNative-v$($Matches[1])"
+}
+
+function Test-ChecksumFile([string]$Artifact) {
+    $file = "$Artifact.sha256"
+    if (-not (Test-Path -LiteralPath $Artifact -PathType Leaf)) { return "missing $Artifact" }
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return "missing $file" }
+    $line = Get-Content -LiteralPath $file -TotalCount 1
+    if ($line -notmatch '^([0-9a-f]{64})  (.+)$' -or $Matches[2] -ne (Split-Path $Artifact -Leaf)) { return "$file is not '<sha256>  <name>'" }
+    $expected = $Matches[1]
+    if ((Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { return "$file does not match" }
+    return $null
+}
+
+function Test-WindowsRelease {
+    $name = Get-ReleaseName
+    if (-not $name) { return New-Result 1 @('project VERSION not found in CMakeLists.txt') }
+    $dist = Join-Path $root 'dist'
+    $folder = Join-Path $dist "$name-windows-x64"
+    $zip = "$folder.zip"
+    $lines = New-Object System.Collections.Generic.List[string]
+    $problem = Test-ChecksumFile $zip
+    if ($problem) { return New-Result 1 @($problem, 'run tools\package-release.ps1 (or tools\package.ps1) first') }
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return New-Result 1 @("missing $folder") }
+    $verify = Invoke-Process $hostExe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'tools\package.ps1'), '-VerifyOnly', $folder) $root 600
+    $verify.Lines | ForEach-Object { $lines.Add($_) }
+    if ($verify.Code -ne 0) { return New-Result 1 @($lines) }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try { $entries = @($archive.Entries | Where-Object { $_.Name } | ForEach-Object { $_.FullName } | Sort-Object) } finally { $archive.Dispose() }
+    $staged = @(Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object { "$name-windows-x64/" + $_.FullName.Substring($folder.Length + 1).Replace('\', '/') } | Sort-Object)
+    if (Compare-Object $entries $staged) { return New-Result 1 @($lines + 'the ZIP does not hold exactly the verified folder') }
+    if (@($entries | Where-Object { $_ -match '(?i)\.(pdb|debug)$|symbols/' }).Count) { return New-Result 1 @($lines + 'the ZIP holds debug symbols') }
+    $lines.Add("$($entries.Count) files in $(Split-Path $zip -Leaf), checksum matches")
+    return New-Result 0 @($lines)
+}
+
+function Test-LinuxRelease {
+    $name = Get-ReleaseName
+    if (-not $name) { return New-Result 1 @('project VERSION not found in CMakeLists.txt') }
+    $image = Join-Path $root "dist\$name-x86_64.AppImage"
+    $problem = Test-ChecksumFile $image
+    if ($problem) { return New-Result 1 @($problem, 'run tools\package-release.ps1 first') }
+    $bytes = New-Object byte[] 11
+    $stream = [IO.File]::OpenRead($image)
+    try { [void]$stream.Read($bytes, 0, 11) } finally { $stream.Dispose() }
+    if (-not ($bytes[0] -eq 0x7f -and $bytes[1] -eq 0x45 -and $bytes[8] -eq 0x41 -and $bytes[9] -eq 0x49 -and $bytes[10] -eq 2)) {
+        return New-Result 1 @("$(Split-Path $image -Leaf) is not a type 2 AppImage")
+    }
+    return New-Result 0 @("$(Split-Path $image -Leaf): type 2 AppImage, $([math]::Round((Get-Item -LiteralPath $image).Length / 1MB, 1)) MB, checksum matches")
+}
+
+function Test-GitWhitespace {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return New-Result 1 @('git was not found: it is needed for git diff --check') }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $code = 0
+    foreach ($arguments in @('diff', '--check'), @('diff', '--cached', '--check')) {
+        $result = Get-GitLines $arguments
+        if ($result.Code -ne 0) { $code = 1; $lines.Add("git $($arguments -join ' ') reported problems:"); $result.Lines | ForEach-Object { $lines.Add($_) } }
+    }
+    $untracked = Get-GitLines @('ls-files', '--others', '--exclude-standard')
+    $textual = '.c', '.h', '.cpp', '.inc', '.py', '.ps1', '.sh', '.js', '.mjs', '.md', '.txt', '.json', '.cmake', '.toml', '.yml'
+    $checked = 0
+    foreach ($relative in @($untracked.Lines | Where-Object { $_ })) {
+        if ($textual -notcontains [IO.Path]::GetExtension($relative).ToLowerInvariant()) { continue }
+        $path = Join-Path $root $relative
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $checked++
+        $number = 0
+        foreach ($line in [IO.File]::ReadAllLines($path)) {
+            $number++
+            if ($line -match '[ \t]$') { $code = 1; $lines.Add("${relative}:${number}: trailing whitespace (new file)") }
+            elseif ($line -match '^(<<<<<<<|>>>>>>>) ') { $code = 1; $lines.Add("${relative}:${number}: conflict marker (new file)") }
+        }
+    }
+    if ($code -eq 0) { $lines.Add("clean, plus $checked new text files") }
+    return New-Result $code @($lines)
+}
+
+function Invoke-TreeSnapshot([string[]]$Arguments) {
+    $python = Get-Python
+    if (-not $python) { return New-Result 2 @('Python is required for working tree snapshots') }
+    return Invoke-Process $python.Exe ($python.Args + @('-I', '-B', (Join-Path $root 'tools\tree_snapshot.py')) + $Arguments) $root 120
+}
+
+function Test-TreeUnchanged {
+    $result = Invoke-TreeSnapshot @('compare', $script:TreeBefore, $script:TreeCurrent)
+    if ($result.Code -ne 0) { return New-Result 1 (@('working tree differs from the start:') + $result.Lines) }
+    return New-Result 0 @('git state identical before and after')
+}
+
+# --- the dependency-bearing kinds ----------------------------------------------------------------------------------
+
+function Start-DevLobby {
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    $lobby = [pscustomobject]@{ Process = $null; Port = 0; Dir = (Join-Path $tempDir 'lobby'); Error = $null; Node = $node }
+    New-Item -ItemType Directory -Force -Path $lobby.Dir | Out-Null
+    $probe = [System.Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $probe.Start(); $lobby.Port = $probe.LocalEndpoint.Port; $probe.Stop()
+    $server = Join-Path $root 'server\lobby\local\server.js'
+    # A token of this run only, for the lobby's loopback /admin API (the developer's side of Bug Report tests).
+    $env:ALN_TEST_ADMIN_TOKEN = [guid]::NewGuid().ToString('N')
+    $lobby.Process = Start-Process -FilePath $node.Source -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $lobby.Dir 'out.log') -RedirectStandardError (Join-Path $lobby.Dir 'err.log') `
+        -ArgumentList @('--no-warnings', "`"$server`"", '--host', '127.0.0.1', '--port', $lobby.Port, '--test-admin')
+    $ready = $false
+    for ($i = 0; $i -lt 80 -and -not $ready -and -not $lobby.Process.HasExited; $i++) {
+        Start-Sleep -Milliseconds 250
+        try { $ready = "$((Invoke-RestMethod -Uri "http://127.0.0.1:$($lobby.Port)/" -TimeoutSec 2).service)" -like 'alienation-lobby*' } catch { }
+    }
+    if (-not $ready) { $lobby.Error = "the development lobby did not start: $(Get-Content -Raw -LiteralPath (Join-Path $lobby.Dir 'err.log') -ErrorAction SilentlyContinue)" }
+    return $lobby
+}
+
+function Stop-DevLobby($Lobby) {
+    if ($Lobby.Process -and -not $Lobby.Process.HasExited) { $Lobby.Process.Kill(); $Lobby.Process.WaitForExit(5000) | Out-Null }
+}
+
+function Get-NodeProblem([switch]$NeedNpm) {
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $node) { return 'Node.js 22.13 or later was not found. Install it (winget install OpenJS.NodeJS.LTS) and open a new terminal.' }
+    if ($NeedNpm -and -not (Get-Command npm -ErrorAction SilentlyContinue)) { return 'npm was not found next to Node.js. Reinstall Node.js (winget install OpenJS.NodeJS.LTS) and open a new terminal.' }
+    $version = ((& $node.Source --version) -replace '^v', '').Trim()
+    if ([version]$version -lt [version]'22.13.0') { return "Node.js $version is older than 22.13. Update it (winget upgrade OpenJS.NodeJS.LTS)." }
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'server\lobby\package.json'))) { return 'server\lobby\package.json is missing.' }
+    return $null
+}
+
+# Test targets ninja would rebuild; nothing is compiled. A dry run stops at an unfinished manifest check (the
+# CONFIGURE_DEPENDS globs make it always dirty) and plans nothing, so the manifest is brought up to date first (a real
+# check that only reruns CMake when the globs or CMake files changed) and the plan is read from a copy of it that no
+# edge regenerates. StaleKnown stays false when no plan could be made.
+function Get-StaleTargets([string[]]$Targets) {
+    $script:StaleKnown = $false
+    if (-not $script:NinjaReady -or -not $Targets.Count) { return @() }
+    $manifest = Invoke-Process 'ninja' @('-C', $buildDir, 'build.ninja') $root 600
+    if ($manifest.Code -ne 0) { return @() }
+    $planFile = Join-Path $tempDir 'build.plan.ninja'
+    try {
+        Copy-Item -LiteralPath (Join-Path $buildDir 'build.ninja') -Destination $planFile -Force
+        $plan = Invoke-Process 'ninja' (@('-C', $buildDir, '-f', $planFile, '-n', '-k', '0') + $Targets) $root 300
+    } finally {
+        Remove-Item -LiteralPath $planFile -Force -ErrorAction SilentlyContinue
+    }
+    if ($plan.Code -ne 0 -or @($plan.Lines | Where-Object { $_ -match 'Re-running CMake' }).Count) { return @() }
+    $script:StaleKnown = $true
+    return @($plan.Lines | Where-Object { $_ -match '^\[\d+/\d+\]' } | ForEach-Object { [regex]::Matches($_, 'aln-[A-Za-z0-9-]+-tests') } | ForEach-Object { $_.Value } | Sort-Object -Unique)
+}
+
+# Trusted: ninja confirmed the selected targets current after building them. Otherwise (-NoBuild, or no toolchain) the plan
+# made before the run decides.
+function Get-BinaryProblem([string]$Name) {
+    $exe = Join-Path $binDir "$Name.exe"
+    if (-not $configured) { return "the build folder $buildDir is not configured (no build.ninja): run tools\build.ps1 once, then .\tools\test.ps1 -Build" }
+    if ($script:BuildFailed -contains $Name) { return 'the test target did not build, so its old binary was not run (see the build failure above)' }
+    $how = if ($NoBuild) { 'build it with: .\tools\test.ps1 -Build, or run without -NoBuild' } else { 'the toolchain or ninja is missing, so it could not be built: .\tools\test.ps1 -Build' }
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return "no test binary $exe ($how)" }
+    if ($script:Trusted) { return $null }
+    if (-not $script:StaleKnown) { return "the build folder is out of date (CMake has to run again) or ninja could not plan it, so the binary cannot be trusted ($how)" }
+    if ($script:StaleTargets -contains $Name) { return "the binary is older than its sources ($how)" }
+    return $null
+}
+
+function Invoke-NativeSuite([string]$Exe, [string[]]$Arguments = @(), [int]$TimeoutSec = 900) {
+    $directory = Join-Path $tempDir ('suite-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $directory -ErrorAction Stop | Out-Null
+    $env:TEMP = $env:TMP = $env:TMPDIR = $directory
+    try { return Invoke-Process $Exe $Arguments $directory $TimeoutSec }
+    finally { $env:TEMP = $env:TMP = $env:TMPDIR = $tempDir }
+}
+
+function Invoke-SuiteRun($Suite) {
+    switch ($Suite.Kind) {
+        'check' { return & $Suite.Options['Run'] }
+        'exe' {
+            $exe = Join-Path $binDir "$($Suite.Name).exe"
+            $unavailable = Get-BinaryProblem $Suite.Name
+            if ($unavailable) { return New-Result 127 @($unavailable) }
+            if ($Suite.Options['Packages']) {
+                $folder = $Packages
+                if (-not $folder -and (Test-Path -LiteralPath (Join-Path $root 'game') -PathType Container) -and
+                    @(Get-ChildItem -LiteralPath (Join-Path $root 'game') -Filter '*.pkg' -File -ErrorAction SilentlyContinue).Count) { $folder = Join-Path $root 'game' }
+                if ($folder -and -not (Test-Path -LiteralPath $folder -PathType Container)) { return New-Result 1 @("the real package folder does not exist: $folder") }
+                $previous = $env:ALN_TEST_PACKAGES
+                $env:ALN_TEST_PACKAGES = if ($folder) { (Get-Item -LiteralPath $folder).FullName }
+                try { return Invoke-NativeSuite $exe }
+                finally { $env:ALN_TEST_PACKAGES = $previous }
+            }
+            if ($Suite.Options['DlcPackages']) {
+                if ($DlcPackages -and -not (Test-Path -LiteralPath $DlcPackages -PathType Container)) { return New-Result 1 @("the real DLC package folder does not exist: $DlcPackages") }
+                $previousDlc = $env:ALN_TEST_DLC_PACKAGES
+                $env:ALN_TEST_DLC_PACKAGES = if ($DlcPackages) { (Get-Item -LiteralPath $DlcPackages).FullName }
+                try { return Invoke-NativeSuite $exe }
+                finally { $env:ALN_TEST_DLC_PACKAGES = $previousDlc }
+            }
+            $arguments = @()
+            if ($Suite.Options['Args']) { $arguments = @($Suite.Options['Args']) }
+            return Invoke-NativeSuite $exe $arguments
+        }
+        'python' {
+            $python = Get-VenvPythonOrNull
+            if (-not $python) {
+                return New-Result 1 @("the project Python environment is missing or incomplete (.venv with $((@($script:PythonPackages.Values)) -join ', ')); run tools\setup.ps1 -InstallPython")
+            }
+            $script = Join-Path $root $Suite.Name
+            if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return New-Result 127 @("missing script: $script") }
+            return Invoke-Process $python (@('-I', '-B', $script) + @($Suite.Options['Args'] | Where-Object { $_ })) $root
+        }
+        'script' {
+            $script = Join-Path $root $Suite.Name
+            if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return New-Result 127 @("missing script: $script") }
+            return Invoke-Process $Suite.Options['Host'] @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) $root
+        }
+        'node' {
+            $problem = Get-NodeProblem -NeedNpm
+            if ($problem) { return New-Result 1 @($problem) }
+            if ($Suite.Options['Files']) { return Invoke-Process 'node' (@('--test') + $Suite.Options['Files']) (Join-Path $root 'server\lobby') 600 }
+            return Invoke-Process 'npm' @('test') (Join-Path $root 'server\lobby') 600
+        }
+        'hle' {
+            $exe = Join-Path $binDir "$($Suite.Name).exe"
+            $unavailable = Get-BinaryProblem $Suite.Name
+            if ($unavailable) { return New-Result 127 @($unavailable) }
+            $problem = Get-NodeProblem
+            if ($problem) { return New-Result 1 @($problem) }
+            $lobby = Start-DevLobby
+            try {
+                if ($lobby.Error) { return New-Result 1 @($lobby.Error) }
+                $env:ALN_TEST_LOBBY = "ws://127.0.0.1:$($lobby.Port)/"
+                return Invoke-NativeSuite $exe @() 600
+            } finally {
+                $env:ALN_TEST_LOBBY = $null
+                $env:ALN_TEST_ADMIN_TOKEN = $null
+                Stop-DevLobby $lobby
+            }
+        }
+        default { return New-Result 1 @("unknown suite kind $($Suite.Kind)") }
+    }
+}
+
+# Incremental build of the test targets only; one failed target does not stop the others, and its suite then fails by name.
+# Returns ninja's exit code.
+function Build-TestTargets([string[]]$Targets) {
+    if (-not $Targets.Count) { return 0 }
+    Write-Host ("==> Building {0} test target(s) incrementally: {1}" -f $Targets.Count, ($Targets -join ', ')) -ForegroundColor Cyan
+    $line = [pscustomobject]@{ Interactive = (Test-InteractiveConsole); LineDirty = $false; Width = 0; Write = (New-ProgressWriter); Last = 0.0; Targets = $Targets.Count }
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:BuildLine = $line
+    $script:BuildWatch = $watch
+    $script:WaitHook = {
+        param($OutFile)
+        $state = $script:BuildLine
+        $now = $script:BuildWatch.Elapsed.TotalSeconds
+        if ($now - $state.Last -lt $(if ($state.Interactive) { 0.5 } else { 30 })) { return }
+        $state.Last = $now
+        $text = Format-BuildLine $state.Targets (Get-NinjaStatus (Read-TextTail $OutFile)) $now $(if ($state.Interactive) { Get-ConsoleWidth } else { 0 })
+        Write-ProgressText $state $(if ($state.Interactive) { $text } else { 'BUILDING ' + $text })
+    }
+    try { $build = Invoke-Process 'ninja' (@('-C', $buildDir, '-k', '0') + $Targets) $root 3600 }
+    finally { $script:WaitHook = $null; Clear-ProgressLine $line }
+    $watch.Stop()
+    $script:BuildSeconds += $watch.Elapsed.TotalSeconds
+    $steps = @($build.Lines | Where-Object { $_ -match '^\[\d+/\d+\]' }).Count
+    if ($build.Code -ne 0) {
+        Write-Host ('  FAIL  build of the test targets after {0}, ninja exit code {1}' -f (Format-Elapsed $watch.Elapsed.TotalSeconds), $build.Code) -ForegroundColor Red
+        $build.Lines | ForEach-Object { Write-Host $_ }
+        $results.Add([pscustomobject]@{ Section = 'Build'; Name = 'ninja test targets'; Status = 'FAIL'; Seconds = $watch.Elapsed.TotalSeconds; Checks = 0
+                                        Summary = "ninja exit code $($build.Code)"; Problem = "the build failed (ninja exit code $($build.Code))" })
+        return $build.Code
+    }
+    Write-Host ('  built {0} target(s), {1} ninja step(s) in {2}' -f $Targets.Count, $steps, (Format-Elapsed $watch.Elapsed.TotalSeconds)) -ForegroundColor Green
+    return 0
+}
+
+# Brings the selected C++ test targets up to date before any suite runs (see .DESCRIPTION).
+function Update-TestBinaries([string[]]$Targets) {
+    if (-not $Targets.Count -or -not $configured) { return }
+    if (-not $script:NinjaReady) { return }
+    if ($NoBuild) { $script:StaleTargets = @(Get-StaleTargets $Targets); return }
+    if ($Build) {
+        Sync-GpuDependencies
+        $wanted = $Targets
+    } else {
+        Write-Host '==> Checking which test binaries are current (ninja plan)' -ForegroundColor Cyan
+        $stale = @(Get-StaleTargets $Targets)
+        $wanted = @(if ($script:StaleKnown) { $stale } else { $Targets })
+        if ($script:StaleKnown -and -not $stale.Count) { Write-Host ('  all {0} selected test binaries are current' -f $Targets.Count) }
+    }
+    $code = Build-TestTargets $wanted
+    if ($wanted.Count) {
+        $after = @(Get-StaleTargets $wanted)
+        $script:BuildFailed = @(if ($script:StaleKnown) { $after } elseif ($code -ne 0) { $wanted })
+    }
+    $script:Trusted = $true
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------------------------------------------------
+$configured = Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja')
+if ($Build -and -not $configured) { Stop-Tool "Run tools\build.ps1 first: it configures the build ($buildDir has no build.ninja)." }
+$script:NinjaReady = $false
+if ($configured) {
+    $tc = $script:Toolchains.Keys | ForEach-Object { Get-ToolchainStatus $_ } | Where-Object { $_.Ready } | Select-Object -First 1
+    if ($tc) { $env:PATH = "$($tc.Bin);$env:PATH"; $script:NinjaReady = [bool](Get-Command ninja -ErrorAction SilentlyContinue) }
+}
+$script:StaleTargets = @()
+$script:StaleKnown = $false
+$script:BuildFailed = @()
+$script:Trusted = $false
+$script:BuildSeconds = 0.0
+$script:Progress = $null
+$script:History = $null
+$script:SuiteClock = New-Object System.Diagnostics.Stopwatch
+$script:Finished = $false
+
+# Nothing may open a window or an audio device, and nothing may reach a real lobby by environment.
+$environment = [ordered]@{ TEMP = $tempDir; TMP = $tempDir; TMPDIR = $tempDir;
+    SDL_VIDEODRIVER = 'dummy'; SDL_AUDIODRIVER = 'dummy'; PYTHONDONTWRITEBYTECODE = '1'; ALN_LOBBY = $null; ALN_ONLINE = $null; ALN_ONLINE_NAME = $null;
+    ALN_UPNP = $null; ALN_UDP_PORT = $null; ALN_STUN = $null; ALN_TEST_LOBBY = $null; ALN_TEST_ADMIN_TOKEN = $null;
+    NPM_CONFIG_UPDATE_NOTIFIER = 'false'; NPM_CONFIG_FUND = 'false'; NPM_CONFIG_AUDIT = 'false'; GIT_OPTIONAL_LOCKS = '0' }
+$savedEnvironment = @{}
+foreach ($name in $environment.Keys) { $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name) }
+
+$results = New-Object System.Collections.Generic.List[object]
+$notes = New-Object System.Collections.Generic.List[string]
+$clock = [System.Diagnostics.Stopwatch]::StartNew()
+$diagnostics = New-TestTempDirectory 'aln-tree-snapshots' $root
+$script:TreeBefore = Join-Path $diagnostics.Path '000-before.json'
+$script:TreeCurrent = $script:TreeBefore
+$script:TreeStopped = $false
+Write-Host "Working tree snapshots: $($diagnostics.Path)"
+
+try {
+    foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $environment[$name]) }
+    $residue = Invoke-TreeSnapshot @('check', $root)
+    if ($residue.Code -ne 0) {
+        $script:TreeStopped = $true
+        throw ("Unexpected repository residue was found and was NOT deleted:`n" + ($residue.Lines -join "`n"))
+    }
+    $snapshot = Invoke-TreeSnapshot @('snapshot', $root, $script:TreeBefore)
+    if ($snapshot.Code -ne 0) { $script:TreeStopped = $true; throw "Cannot capture initial working tree: $($snapshot.Lines -join ' ')" }
+    $snapshot.Lines | ForEach-Object { Write-Host $_ }
+
+    $cppSuites = @($suites | Where-Object { $_.Kind -in 'exe', 'hle' } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    Update-TestBinaries $cppSuites
+    $afterBuild = Join-Path $diagnostics.Path '001-after-build.json'
+    $snapshot = Invoke-TreeSnapshot @('snapshot', $root, $afterBuild)
+    if ($snapshot.Code -ne 0) { $script:TreeStopped = $true; throw "Cannot capture working tree after test build: $($snapshot.Lines -join ' ')" }
+    $snapshot.Lines | ForEach-Object { Write-Host $_ }
+    $comparison = Invoke-TreeSnapshot @('compare', $script:TreeCurrent, $afterBuild)
+    if ($comparison.Code -ne 0) { $script:TreeStopped = $true; throw "Test build changed the working tree: $($comparison.Lines -join '; ')" }
+    $script:TreeCurrent = $afterBuild
+
+    $historyPath = if ($env:ALN_TEST_HISTORY) { $env:ALN_TEST_HISTORY } else { Join-Path $root 'build\test-history\timings.json' }
+    $script:History = New-TestHistory $historyPath
+    $progressSuites = @($suites | ForEach-Object {
+            $name = $_.Name + $_.Options['Label']
+            $estimate = Get-DurationEstimate $script:History $name
+            New-ProgressSuite $name $estimate.Seconds $estimate.Known $estimate.Previous
+        })
+    $script:SuiteClock.Start()
+    $script:Progress = New-ProgressReporter $progressSuites 0 (Test-InteractiveConsole) (New-ProgressWriter) -StartClock (Get-Date)
+    $script:WaitHook = { param($OutFile) $null = Update-Progress $script:Progress $script:SuiteClock.Elapsed.TotalSeconds }
+
+    $section = ''
+    $index = 0
+    foreach ($suite in $suites) {
+        if ($suite.Section -ne $section) { $section = $suite.Section; Clear-ProgressLine $script:Progress; Write-Host "==> $section" -ForegroundColor Cyan }
+        $label = $suite.Name + $suite.Options['Label']
+        Start-ProgressSuite $script:Progress $index $script:SuiteClock.Elapsed.TotalSeconds
+        $index++
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        try { $run = Invoke-SuiteRun $suite }
+        catch { $run = New-Result 1 @("the suite could not run: $($_.Exception.Message)") }
+        $watch.Stop()
+
+        $afterSuite = Join-Path $diagnostics.Path ('{0:D3}-after-suite.json' -f ($index + 1))
+        $snapshot = Invoke-TreeSnapshot @('snapshot', $root, $afterSuite)
+        if ($snapshot.Code -ne 0) {
+            $script:TreeStopped = $true
+            $run = New-Result 1 (@("working tree snapshot failed after ${label}:") + $snapshot.Lines)
+        } else {
+            $snapshot.Lines | ForEach-Object { Write-Host $_ }
+            $comparison = Invoke-TreeSnapshot @('compare', $script:TreeCurrent, $afterSuite, $label)
+            if ($comparison.Code -ne 0) {
+                $script:TreeStopped = $true
+                $run = New-Result 1 ($comparison.Lines + @("before: $script:TreeCurrent", "after: $afterSuite"))
+            }
+            $script:TreeCurrent = $afterSuite
+        }
+
+        $lines = @($run.Lines)
+        $status = if ($run.Code -eq 0) { 'PASS' } else { 'FAIL' }
+        $problem = $null
+        $checks = 0
+        foreach ($line in $lines) { if ($line -match '(\d+) checks') { $checks = [int]$Matches[1] } }
+        if ($status -eq 'PASS' -and @($lines | Where-Object { $_ -match '^\s*(FAIL|FAILED)\b' }).Count) { $status = 'FAIL'; $problem = 'exit code 0, but the output reports FAIL' }
+        if ($status -eq 'PASS' -and $suite.Options['MinChecks'] -gt 0 -and $checks -lt $suite.Options['MinChecks']) {
+            $status = 'FAIL'
+            $problem = "only $checks checks ran; this suite has at least $($suite.Options['MinChecks']) (coverage shrank)"
+        }
+        $summary = ''
+        if ($suite.Kind -eq 'node') {
+            $count = @{}
+            foreach ($line in $lines) { if ($line -match '^\D*\b(tests|pass|fail|cancelled)\s+(\d+)\s*$') { $count[$Matches[1]] = [int]$Matches[2] } }
+            if ($count.ContainsKey('pass')) { $summary = "$($count['tests']) tests, $($count['pass']) pass"; $checks = $count['pass'] }
+            if ($status -eq 'PASS' -and (-not $count.ContainsKey('tests') -or $count['tests'] -eq 0 -or $count['fail'] -ne 0 -or $count['cancelled'] -ne 0 -or $count['pass'] -ne $count['tests'])) {
+                $status = 'FAIL'
+                $problem = 'exit code 0, but the test report shows no tests, or tests that failed, were cancelled or were skipped'
+            }
+        } else {
+            $last = @($lines | Where-Object { $_ -match '(\d+ checks?|\bOK\b|\bpassed\b|0 failures|0 failed)' })
+            if ($last.Count) { $summary = $last[-1].Trim() }
+            else {
+                $text = @($lines | Where-Object { $_.Trim() })
+                if ($text.Count) { $summary = if ($suite.Kind -eq 'check') { $text[0].Trim() } else { $text[-1].Trim() } }
+            }
+        }
+        if ($summary.Length -gt 90) { $summary = $summary.Substring(0, 87) + '...' }
+        $ranUnderPwsh = $pwsh -and $pwsh.Source -ne $hostExe
+        foreach ($line in $lines) {
+            if ($line -match '^\s*skipped\b' -and -not ($ranUnderPwsh -and $line -match 'PowerShell 7 required')) { $notes.Add("${label}: $($line.Trim())") }
+        }
+
+        $results.Add([pscustomobject]@{ Section = $section; Name = $label; Status = $status; Seconds = $watch.Elapsed.TotalSeconds; Checks = $checks; Summary = $summary
+                                        Problem = $(if ($problem) { $problem } elseif ($status -eq 'FAIL') { "exit code $($run.Code)" } else { '' }) })
+        $checkCount = if ($checks -gt 0) { $checks } else { $null }
+        Complete-ProgressSuite $script:Progress $status $script:SuiteClock.Elapsed.TotalSeconds $checkCount
+        $null = Add-SuiteSample $script:History $label $status $watch.Elapsed.TotalSeconds $checkCount
+        Clear-ProgressLine $script:Progress
+        if ($status -eq 'PASS') {
+            Write-Host ('  PASS  {0,-46} {1,6:N1} s  {2}' -f $label, $watch.Elapsed.TotalSeconds, $summary) -ForegroundColor Green
+            if ($Detail) { $lines | ForEach-Object { Write-Host "        $_" } }
+        } else {
+            Write-Host ('  FAIL  {0,-46} {1,6:N1} s  exit code {2}' -f $label, $watch.Elapsed.TotalSeconds, $run.Code) -ForegroundColor Red
+            if ($problem) { Write-Host "        $problem" -ForegroundColor Red }
+            Write-Host "  ----- output of $label -----" -ForegroundColor Red
+            $lines | ForEach-Object { Write-Host $_ }
+            Write-Host '  ----- end of output -----' -ForegroundColor Red
+        }
+        if ($script:TreeStopped) { break }
+    }
+    $script:Finished = $true
+} finally {
+    $script:WaitHook = $null
+    Stop-LiveProcess
+    Clear-ProgressLine $script:Progress
+    $script:SuiteClock.Stop()
+    if ($script:History -and -not $script:TreeStopped) {
+        $complete = $script:Finished -and -not @($results | Where-Object { $_.Status -eq 'FAIL' }).Count
+        $null = Add-RunSample $script:History (Get-RunKey $Filter $suites.Count) $complete $script:SuiteClock.Elapsed.TotalSeconds $suites.Count
+        $null = Save-TestHistory $script:History
+    }
+    if (-not $script:Finished) { Write-Host 'Run stopped before the last suite finished; its process was ended and no summary is written.' -ForegroundColor Yellow }
+    foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
+    if (-not $script:TreeStopped) { Remove-TestTempDirectory $fixture }
+    Remove-TestTempDirectory $diagnostics
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------------------------------------------------
+$clock.Stop()
+if (-not $Filter) { foreach ($entry in $notRunSuites) { $results.Add($entry) } }
+$failed = @($results | Where-Object { $_.Status -eq 'FAIL' })
+$passed = @($results | Where-Object { $_.Status -eq 'PASS' })
+$notRun = @($results | Where-Object { $_.Status -eq 'NOT RUN' })
+$checkTotal = ($results | Measure-Object -Property Checks -Sum).Sum
+
+Write-Host '==> Timing' -ForegroundColor Cyan
+$previousRun = Get-PreviousRun $script:History (Get-RunKey $Filter $suites.Count)
+foreach ($line in (Format-TimingReport $script:Progress $script:SuiteClock.Elapsed.TotalSeconds $previousRun)) {
+    Write-Host $line -ForegroundColor $(if ($line -like 'WARNING:*') { 'Yellow' } else { 'Gray' })
+}
+$buildText = if ($script:BuildSeconds -gt 0) { Format-Elapsed $script:BuildSeconds } elseif ($NoBuild) { 'nothing built (-NoBuild)' } elseif ($script:Trusted) { 'nothing to build, every selected binary was current' } else { 'nothing built' }
+Write-Host ('Building test targets: {0}; whole run: {1}' -f $buildText, (Format-Elapsed $clock.Elapsed.TotalSeconds))
+if ($script:History.Problem) { Write-Host "Timing history: the file was $($script:History.Problem), so this run started without it ($($script:History.Path))" -ForegroundColor Yellow }
+if ($script:History.SaveProblem) { Write-Host "Timing history: not saved ($($script:History.SaveProblem))" -ForegroundColor Yellow }
+
+Write-Host '==> Summary' -ForegroundColor Cyan
+foreach ($group in ($results | Group-Object Section)) {
+    $bad = @($group.Group | Where-Object { $_.Status -eq 'FAIL' }).Count
+    $skipped = @($group.Group | Where-Object { $_.Status -eq 'NOT RUN' }).Count
+    $text = if ($bad) { "$bad FAILED" } elseif ($skipped) { "$skipped NOT RUN" } else { 'all passed' }
+    Write-Host ('  {0,-24} {1,3} suites  {2}' -f $group.Name, $group.Count, $text) -ForegroundColor $(if ($bad) { 'Red' } elseif ($skipped) { 'Yellow' } else { 'Gray' })
+}
+Write-Host ('  PASS: {0}   FAIL: {1}   NOT RUN: {2}   checks counted: {3:N0}   time: {4:N0} s' -f $passed.Count, $failed.Count, $notRun.Count, $checkTotal, $clock.Elapsed.TotalSeconds)
+if ($notRun.Count) {
+    Write-Host '  NOT RUN (not failures; each says what it needs):' -ForegroundColor Yellow
+    foreach ($entry in $notRun) { Write-Host "    $($entry.Name): $($entry.Summary)" -ForegroundColor Yellow }
+}
+if ($notes.Count) {
+    Write-Host '  parts the suites skipped (not failures):' -ForegroundColor Yellow
+    $notes | Select-Object -Unique | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow }
+}
+if ($Filter) { Write-Host "  PARTIAL RUN: only suites matching '$Filter' ran." -ForegroundColor Yellow }
+if ($failed.Count) {
+    Write-Host '  failures (their output is above):' -ForegroundColor Red
+    foreach ($entry in $failed) { Write-Host "    $($entry.Name): $($entry.Problem)" -ForegroundColor Red }
+    Write-Host ("FAILED: {0}" -f (($failed | ForEach-Object { $_.Name }) -join ', ')) -ForegroundColor Red
+    exit 1
+}
+if ($passed.Count -eq 0) { Write-Host 'FAILED: no suite ran.' -ForegroundColor Red; exit 1 }
+if ($notRun.Count) {
+    Write-Host ("PASSED, but {0} suite(s) did not run (see NOT RUN above). Real gameplay, controllers and visuals are still tested by hand." -f $notRun.Count) -ForegroundColor Yellow
+    exit 0
+}
+Write-Host 'All suites passed. Real gameplay (online with 3 or 4 players, controllers, visuals) is still tested by hand.' -ForegroundColor Green
+exit 0

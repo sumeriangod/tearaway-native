@@ -1,0 +1,1340 @@
+#include "incident_report.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <system_error>
+#include <thread>
+
+#include "aln_visual_timeline.h"
+#include "build_diagnostics.h"
+#include "game_profile.h"
+#include "localization/ui_text.h"
+#include "net/identity.h"
+#include "net/lobby_link.h"
+#include "net/online_version.h"
+#include "utf8.h"
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace aln {
+namespace fs = std::filesystem;
+namespace {
+
+constexpr std::string_view kLogPrefix = "tearaway_unfolded_";
+constexpr std::string_view kLogSuffix = ".log";
+constexpr std::string_view kDumpSuffix = ".dmp";
+constexpr char kMinidumpSignature[] = {'M', 'D', 'M', 'P'};
+// MINIDUMP_HEADER (32 bytes) and MINIDUMP_DIRECTORY entries (12 bytes) of dbghelp's format.
+constexpr size_t kMinidumpHeaderBytes = 32, kMinidumpEntryBytes = 12;
+constexpr uint32_t kMinidumpVersion = 0xA793;
+constexpr uint32_t kMostMinidumpStreams = 1024;
+constexpr std::string_view kDeviceLostMark = "GPU device lost: first detected in ";
+constexpr std::string_view kSimulatedDeviceLostMark = "[simulated by ALN_SIMULATE_DEVICE_LOST";
+// "DI", version 1, crash dump bytes: server/lobby/src/incidents.js DUMP_FRAME.
+constexpr uint8_t kDumpFrameHeader[] = {0x44, 0x49, 1, 1};
+constexpr int kDumpRetryPauseMs = 250;
+constexpr size_t kFewestLogDigits = 3, kMostLogDigits = 10;
+constexpr size_t kLogsLookedAt = 200;
+constexpr size_t kSessionHeadBytes = 128 * 1024;
+// More than the report keeps, so that scrubbing cannot leave it short.
+constexpr size_t kLogTailBytes = 256 * 1024;
+
+// src/loader.c, launcher/launcher.cpp and src/runtime_thread.c write these.
+constexpr std::string_view kGameStartMarks[] = {"Launcher: closed, starting the game", "ALN: game build"};
+constexpr std::string_view kLauncherClosedMark = "Launcher: closed";
+constexpr std::string_view kGuestCodeMark = "Runtime: guest thread '";
+constexpr std::string_view kBuildSectionMark = "[build]";
+constexpr std::string_view kRunSectionMark = "\n[run] ";
+
+constexpr char kDescriptionKey[] = "description";
+constexpr char kLogTextKey[] = "log_text";
+constexpr size_t kReceiptHexDigits = 64;
+
+struct FieldName {
+    std::string_view key;
+    std::string_view label;
+};
+constexpr FieldName kFieldNames[] = {
+    {kDescriptionKey, "Description"},
+    {"launcher_version", "Launcher version"},
+    {"game_build", "Game build"},
+    {"game_version", "Game version"},
+    {"cusa", "CUSA"},
+    {"operating_system", "Operating system"},
+    {"log_file", "Selected log"},
+    {"log_clipped", "Log shortened to its end"},
+    {kLogTextKey, "Log after privacy filtering"},
+};
+
+IncidentReceipt NotSent(IncidentOutcome outcome) {
+    IncidentReceipt receipt;
+    receipt.outcome = outcome;
+    return receipt;
+}
+
+bool IsReceipt(std::string_view text) {
+    return text.size() == kReceiptHexDigits &&
+           std::all_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+constexpr const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+
+bool IsGameLogName(std::string_view name) {
+    constexpr std::string_view legacy = "alienation_";
+    const auto prefix = name.starts_with(kLogPrefix) ? kLogPrefix : legacy;
+    if (!name.starts_with(prefix) || !name.ends_with(kLogSuffix)) return false;
+    name.remove_prefix(prefix.size());
+    name.remove_suffix(kLogSuffix.size());
+    return name.size() >= kFewestLogDigits && name.size() <= kMostLogDigits &&
+           std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+uint32_t LittleEndian32(const char* bytes) {
+    const auto* b = reinterpret_cast<const unsigned char*>(bytes);
+    return uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+}
+
+// The header and stream directory: a minidump cut short, or still being written, has streams past its end.
+DumpProblem CheckMinidumpLayout(const fs::path& file, uintmax_t size) {
+    std::ifstream in(file, std::ios::binary);
+    char header[kMinidumpHeaderBytes];
+    if (!in.read(header, sizeof(header)) || !std::equal(std::begin(kMinidumpSignature), std::end(kMinidumpSignature), header) ||
+        (LittleEndian32(header + 4) & 0xFFFF) != kMinidumpVersion) {
+        return DumpProblem::kNotADump;
+    }
+    const uint32_t streams = LittleEndian32(header + 8), directory = LittleEndian32(header + 12);
+    if (streams == 0 || streams > kMostMinidumpStreams) return DumpProblem::kNotADump;
+    if (uintmax_t(directory) + uintmax_t(streams) * kMinidumpEntryBytes > size) return DumpProblem::kIncomplete;
+    std::string entries(size_t(streams) * kMinidumpEntryBytes, '\0');
+    in.seekg(std::streamoff(directory));
+    if (!in.read(entries.data(), std::streamsize(entries.size()))) return DumpProblem::kIncomplete;
+    for (size_t at = 0; at < entries.size(); at += kMinidumpEntryBytes) {
+        const uint32_t data_size = LittleEndian32(entries.data() + at + 4), rva = LittleEndian32(entries.data() + at + 8);
+        if (data_size && uintmax_t(rva) + data_size > size) return DumpProblem::kIncomplete;
+    }
+    return DumpProblem::kNone;
+}
+
+DumpProblem CheckDumpContent(const fs::path& file, uintmax_t& size) {
+    std::error_code ec;
+    size = fs::file_size(file, ec);
+    if (ec || size == 0) return DumpProblem::kEmpty;
+    if (size > kMostDumpBytes) return DumpProblem::kTooLarge;
+    if (size < kFewestDumpBytes) return DumpProblem::kNotADump;
+    return CheckMinidumpLayout(file, size);
+}
+
+// The session crashed when its dump exists, whether or not it can be sent.
+bool MarksACrash(DumpProblem problem) {
+    return problem == DumpProblem::kNone || problem == DumpProblem::kTooLarge || problem == DumpProblem::kNotADump ||
+           problem == DumpProblem::kIncomplete;
+}
+
+std::string ReadPart(const fs::path& file, uintmax_t offset, size_t size) {
+    std::ifstream in(file, std::ios::binary);
+    std::string text(size, '\0');
+    in.seekg(std::streamoff(offset));
+    in.read(text.data(), std::streamsize(size));
+    text.resize(size_t(std::max<std::streamsize>(in.gcount(), 0)));
+    return text;
+}
+
+struct Session {
+    LogActivity activity = LogActivity::kLauncher;
+    bool closed_in_launcher = false;
+    bool build_only = false;
+};
+
+// tools\build.ps1 -Run writes its build section first; the session starts at the first [run] line. npos when there is
+// none, as when the build failed and nothing ran.
+uintmax_t SessionStart(const fs::path& file, const std::string& head) {
+    if (!head.starts_with(kBuildSectionMark)) return 0;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(file, ec);
+    std::string chunk = head;
+    for (uintmax_t offset = 0;;) {
+        const size_t found = chunk.find(kRunSectionMark);
+        if (found != std::string::npos) return offset + found + 1;
+        if (ec || offset + chunk.size() >= size || chunk.size() < kRunSectionMark.size()) return uintmax_t(-1);
+        offset += chunk.size() - (kRunSectionMark.size() - 1);
+        chunk = ReadPart(file, offset, kSessionHeadBytes);
+    }
+}
+
+Session ReadSession(const fs::path& file) {
+    std::string head = ReadPart(file, 0, kSessionHeadBytes);
+    const uintmax_t start = SessionStart(file, head);
+    if (start == uintmax_t(-1)) return {LogActivity::kLauncher, false, true};
+    if (start) head = ReadPart(file, start, kSessionHeadBytes);
+    const auto holds = [&](std::string_view mark) { return head.find(mark) != std::string::npos; };
+    if (holds(kGuestCodeMark)) return {LogActivity::kGameplay, false};
+    if (std::any_of(std::begin(kGameStartMarks), std::end(kGameStartMarks), holds)) return {LogActivity::kGameStarted, false};
+    return {LogActivity::kLauncher, holds(kLauncherClosedMark)};
+}
+
+// Only the end of a log is sent, so only a block there counts.
+bool HoldsBuildDiagnostics(const fs::path& file, uintmax_t bytes) {
+    const uintmax_t offset = bytes > kMostLogBytes ? bytes - kMostLogBytes : 0;
+    return ReadPart(file, offset, kMostLogBytes).find(kBuildDiagnosticsBegin) != std::string::npos;
+}
+
+std::string SessionHead(const fs::path& file) {
+    std::string head = ReadPart(file, 0, kSessionHeadBytes);
+    const uintmax_t start = SessionStart(file, head);
+    if (start == uintmax_t(-1)) return {};
+    return start ? ReadPart(file, start, kSessionHeadBytes) : head;
+}
+
+std::time_t SystemTimeOf(fs::file_time_type written) {
+    const auto system = std::chrono::system_clock::now() +
+                        std::chrono::duration_cast<std::chrono::system_clock::duration>(written - fs::file_time_type::clock::now());
+    return std::chrono::system_clock::to_time_t(system);
+}
+
+struct Candidate {
+    fs::path path;
+    std::string name;
+    fs::file_time_type written;
+    uintmax_t bytes = 0;
+    bool running = false;
+};
+
+bool IsRunningLog(const fs::path& file, const fs::path& running_log) {
+    std::error_code ec;
+    return !running_log.empty() && (file == running_log || fs::equivalent(file, running_log, ec));
+}
+
+// A directory listing lags behind a file that is still open, so the running log is asked for its own size and time.
+std::vector<Candidate> LogCandidates(const fs::path& folder, const fs::path& running_log) {
+    std::vector<Candidate> found;
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry;
+        const std::string name = Utf8(it->path().filename());
+        const bool running = IsRunningLog(it->path(), running_log);
+        if ((!running && !IsGameLogName(name)) || !it->is_regular_file(entry) || it->is_symlink(entry)) continue;
+        const uintmax_t bytes = running ? fs::file_size(it->path(), entry) : it->file_size(entry);
+        const fs::file_time_type written = running ? fs::last_write_time(it->path(), entry) : it->last_write_time(entry);
+        if (entry || (bytes == 0 && !running)) continue;
+        found.push_back({it->path(), name, written, bytes, running});
+    }
+    std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) {
+        if (a.running != b.running) return a.running;
+        return a.written != b.written ? a.written > b.written : a.name > b.name;
+    });
+    return found;
+}
+
+void MarkLastGameplay(std::vector<GameLog>& logs) {
+    const auto played = [](const GameLog& log) { return log.activity == LogActivity::kGameplay; };
+    const auto last = std::find_if(logs.begin(), logs.end(), played);
+    if (last != logs.end() && last->role == LogRole::kNone) last->role = LogRole::kLastGameplay;
+    for (GameLog& log : logs) {
+        if (log.role != LogRole::kNone) continue;
+        if (log.activity == LogActivity::kGameplay) log.role = LogRole::kOtherGameplay;
+        else if (log.activity == LogActivity::kLauncher) log.role = LogRole::kOtherLauncher;
+    }
+}
+
+// A dump that exists and belongs to the log is a crash; whether it can be sent is a separate question. Of several dumps of
+// the session, the newest one that can be sent wins.
+void NoteCrash(GameLog& log) {
+    for (const std::string& name : DumpNamesOf(log.name)) {
+        const fs::path path = log.path.parent_path() / name;
+        const DumpProblem problem = CheckCrashDump(log, path);
+        if (!MarksACrash(problem)) continue;
+        std::error_code ec;
+        const uintmax_t bytes = fs::file_size(path, ec);
+        const fs::file_time_type written = fs::last_write_time(path, ec);
+        const bool sendable = problem == DumpProblem::kNone, kept_sendable = log.crash_problem == DumpProblem::kNone;
+        if (log.crash && (kept_sendable > sendable || (kept_sendable == sendable && log.crash->written >= written))) continue;
+        log.crash = CrashDump{path, DumpNameOf(log.name), bytes, written};
+        log.crash_problem = problem;
+    }
+}
+
+void NoteEnding(GameLog& log) {
+    if (log.activity == LogActivity::kLauncher) return;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(log.path, ec);
+    if (ec) return;
+    const uintmax_t offset = size > kLogTailBytes ? size - kLogTailBytes : 0;
+    log.ending = ReadLogEnding(ReadPart(log.path, offset, size_t(size - offset)));
+}
+
+std::string TrimmedDescription(std::string_view text) {
+    constexpr std::string_view kSpace = " \t\r\n";
+    const size_t first = text.find_first_not_of(kSpace);
+    if (first == std::string_view::npos) return {};
+    return std::string(text.substr(first, text.find_last_not_of(kSpace) - first + 1));
+}
+
+#ifdef _WIN32
+std::string WindowsVersionText() {
+    // GetVersionEx answers with the version the manifest declares, not the running one.
+    using GetVersion = LONG(WINAPI*)(OSVERSIONINFOW*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto get_version = ntdll ? reinterpret_cast<GetVersion>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlGetVersion"))) : nullptr;
+    OSVERSIONINFOW version{};
+    version.dwOSVersionInfoSize = sizeof(version);
+    if (!get_version || get_version(&version) != 0) return "Windows";
+    constexpr DWORD kFirstWindows11Build = 22000;
+    const char* name = version.dwMajorVersion == 10 ? (version.dwBuildNumber >= kFirstWindows11Build ? "Windows 11" : "Windows 10")
+                                                    : "Windows";
+    return std::string(name) + " (build " + std::to_string(version.dwBuildNumber) + ")";
+}
+#else
+std::string LinuxDistributionText() {
+    std::ifstream in("/etc/os-release");
+    constexpr std::string_view kKey = "PRETTY_NAME=";
+    for (std::string line; std::getline(in, line);) {
+        if (!line.starts_with(kKey)) continue;
+        std::string value = line.substr(kKey.size());
+        std::erase(value, '"');
+        return value;
+    }
+    return {};
+}
+#endif
+
+} // namespace
+
+std::vector<GameLog> FindGameLogs(const fs::path& folder, const fs::path& running_log, size_t most) {
+    std::vector<GameLog> logs;
+    std::vector<Candidate> candidates = LogCandidates(folder, running_log);
+    if (candidates.size() > kLogsLookedAt) candidates.resize(kLogsLookedAt);
+    for (const Candidate& candidate : candidates) {
+        if (logs.size() == most) break;
+        const Session session = ReadSession(candidate.path);
+        const bool diagnostics = HoldsBuildDiagnostics(candidate.path, candidate.bytes);
+        // A session that ended without closing the launcher stays: that is what a launcher crash leaves. So does one that
+        // refused an unsupported build: its report is what supporting that build starts from.
+        if ((session.closed_in_launcher || session.build_only) && !candidate.running && !diagnostics) continue;
+        LogRole role = LogRole::kNone;
+        if (candidate.running) {
+            role = session.activity == LogActivity::kGameplay ? LogRole::kCurrentGameplay : LogRole::kCurrentLauncher;
+        }
+        GameLog log{candidate.path, candidate.name, SystemTimeOf(candidate.written), candidate.bytes, session.activity, role, std::nullopt,
+                    DumpProblem::kMissing};
+        log.build_diagnostics = diagnostics;
+        NoteCrash(log);
+        NoteEnding(log);
+        logs.push_back(std::move(log));
+    }
+    MarkLastGameplay(logs);
+    return logs;
+}
+
+std::string DumpNameOf(std::string_view log_name) {
+    if (!IsGameLogName(log_name)) return {};
+    return std::string(log_name.substr(0, log_name.size() - kLogSuffix.size())) + std::string(kDumpSuffix);
+}
+
+std::vector<std::string> DumpNamesOf(std::string_view log_name) {
+    const std::string first = DumpNameOf(log_name);
+    if (first.empty()) return {};
+    std::vector<std::string> names{first};
+    const std::string stem = first.substr(0, first.size() - kDumpSuffix.size());
+    for (int attempt = 2; attempt <= kMostDumpAttempts; ++attempt) names.push_back(stem + "_" + std::to_string(attempt) + std::string(kDumpSuffix));
+    return names;
+}
+
+DumpProblem CheckCrashDump(const GameLog& log, const fs::path& dump) {
+    const std::vector<std::string> names = DumpNamesOf(log.name);
+    if (std::find(names.begin(), names.end(), Utf8(dump.filename())) == names.end()) return DumpProblem::kNotThisLog;
+    if (dump.lexically_normal().parent_path() != log.path.lexically_normal().parent_path()) return DumpProblem::kNotThisLog;
+    std::error_code ec;
+    const fs::file_status status = fs::symlink_status(dump, ec);
+    if (ec || !fs::exists(status)) return DumpProblem::kMissing;
+    if (!fs::is_regular_file(status)) return DumpProblem::kNotAFile;
+    const fs::file_time_type written = fs::last_write_time(dump, ec);
+    if (ec) return DumpProblem::kMissing;
+    if (std::abs(std::difftime(SystemTimeOf(written), log.written)) > kDumpPairingSeconds) return DumpProblem::kNotThisLog;
+    uintmax_t size = 0;
+    return CheckDumpContent(dump, size);
+}
+
+DumpProblem RecheckCrashDump(const CrashDump& dump) {
+    std::error_code ec;
+    const fs::file_status status = fs::symlink_status(dump.path, ec);
+    if (ec || !fs::exists(status)) return DumpProblem::kMissing;
+    if (!fs::is_regular_file(status)) return DumpProblem::kNotAFile;
+    const fs::file_time_type written = fs::last_write_time(dump.path, ec);
+    if (ec) return DumpProblem::kMissing;
+    uintmax_t size = 0;
+    const DumpProblem problem = CheckDumpContent(dump.path, size);
+    if (problem != DumpProblem::kNone) return problem;
+    return size == dump.bytes && written == dump.written ? DumpProblem::kNone : DumpProblem::kChanged;
+}
+
+LogEnding ReadLogEnding(std::string_view log_text) {
+    const size_t at = log_text.find(kDeviceLostMark);
+    if (at == std::string_view::npos) return LogEnding::kNone;
+    const std::string_view line = log_text.substr(at, log_text.find('\n', at) - at);
+    return line.find(kSimulatedDeviceLostMark) == std::string_view::npos ? LogEnding::kDeviceLost : LogEnding::kSimulatedDeviceLost;
+}
+
+const char* LogEndingText(LogEnding ending) {
+    switch (ending) {
+    case LogEnding::kDeviceLost: return "GPU device lost";
+    case LogEnding::kSimulatedDeviceLost: return "GPU device lost (simulated)";
+    case LogEnding::kNone: break;
+    }
+    return nullptr;
+}
+
+bool DefaultAttachCrashReport(const GameLog& log) { return log.CanAttachCrash(); }
+
+size_t DefaultGameLog(const std::vector<GameLog>& logs) {
+    const auto started = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) { return log.activity != LogActivity::kLauncher; });
+    const auto diagnosed = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) { return log.build_diagnostics; });
+    if (diagnosed < started) return size_t(diagnosed - logs.begin());
+    if (started != logs.end()) return size_t(started - logs.begin());
+    const auto earlier = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) {
+        return log.role != LogRole::kCurrentLauncher && log.role != LogRole::kCurrentGameplay;
+    });
+    return earlier == logs.end() ? 0 : size_t(earlier - logs.begin());
+}
+
+const char* LogRoleText(LogRole role) {
+    switch (role) {
+    case LogRole::kCurrentLauncher: return "Current launcher session";
+    case LogRole::kCurrentGameplay: return "Current session \xC2\xB7 Launcher + gameplay";
+    case LogRole::kLastGameplay: return "Last gameplay";
+    case LogRole::kOtherGameplay: return "Gameplay session";
+    case LogRole::kOtherLauncher: return "Launcher only";
+    case LogRole::kNone: break;
+    }
+    return nullptr;
+}
+
+const char* PreviewButtonText(bool preview_open) { return preview_open ? "Close preview" : "Open preview"; }
+
+std::string LogDateText(std::time_t written) {
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &written);
+#else
+    localtime_r(&written, &local);
+#endif
+    char text[40];
+    std::snprintf(text, sizeof(text), "%s %d, %04d %02d:%02d", kMonths[std::clamp(local.tm_mon, 0, 11)], local.tm_mday,
+                  local.tm_year + 1900, local.tm_hour, local.tm_min);
+    return text;
+}
+
+std::string LogSizeText(uintmax_t bytes) {
+    constexpr uintmax_t kKilobyte = 1024, kMegabyte = kKilobyte * 1024;
+    char text[32];
+    if (bytes < kMegabyte) {
+        std::snprintf(text, sizeof(text), "%llu KB", static_cast<unsigned long long>(std::max<uintmax_t>(1, (bytes + kKilobyte / 2) / kKilobyte)));
+    } else {
+        std::snprintf(text, sizeof(text), "%.1f MB", double(bytes) / double(kMegabyte));
+    }
+    return text;
+}
+
+size_t BytesOfCharacters(std::string_view text, size_t most) {
+    size_t characters = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) == 0x80) continue;
+        if (characters == most) return i;
+        ++characters;
+    }
+    return text.size();
+}
+
+size_t CountCharacters(std::string_view text) {
+    return size_t(std::count_if(text.begin(), text.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }));
+}
+
+DraftProblem CheckDraft(std::string_view description, bool has_log) {
+    if (CountCharacters(TrimmedDescription(description)) < kFewestDescriptionCharacters) return DraftProblem::kDescriptionTooShort;
+    return has_log ? DraftProblem::kNone : DraftProblem::kNoLog;
+}
+
+std::string OperatingSystemText() {
+#ifdef _WIN32
+    return WindowsVersionText();
+#else
+    const std::string distribution = LinuxDistributionText();
+    return distribution.empty() ? net::host_platform() : net::host_platform() + ": " + distribution;
+#endif
+}
+
+const std::string& IncidentPackage::Value(std::string_view key) const {
+    static const std::string missing;
+    const auto found = std::find_if(fields.begin(), fields.end(), [&](const IncidentField& field) { return field.key == key; });
+    return found == fields.end() ? missing : found->value;
+}
+
+std::string LastBytes(std::string_view text, size_t most) {
+    if (text.size() <= most) return std::string(text);
+    std::string_view tail = text.substr(text.size() - most);
+    const size_t line = tail.find('\n');
+    if (line != std::string_view::npos && line + 1 < tail.size()) tail.remove_prefix(line + 1);
+    // A byte cut must not leave the tail starting inside a multibyte sequence.
+    size_t skip = 0;
+    while (skip < tail.size() && (static_cast<unsigned char>(tail[skip]) & 0xC0) == 0x80) ++skip;
+    tail.remove_prefix(skip);
+    return std::string(tail);
+}
+
+std::string_view LastBlock(std::string_view text, std::string_view begin, std::string_view end) {
+    const size_t end_at = text.rfind(end);
+    if (end_at == std::string_view::npos) return {};
+    const size_t begin_at = text.rfind(begin, end_at);
+    if (begin_at == std::string_view::npos) return {};
+    const size_t line_begin = text.rfind('\n', begin_at);
+    const size_t start = line_begin == std::string_view::npos ? 0 : line_begin + 1;
+    const size_t line_end = text.find('\n', end_at);
+    const size_t stop = line_end == std::string_view::npos ? text.size() : line_end + 1;
+    if (stop - start > kMostVisualDiagnosticsBytes) return {};
+    return text.substr(start, stop - start);
+}
+
+std::string_view LastVisualDiagnostics(std::string_view text) {
+    return LastBlock(text, kVisualDiagnosticsBegin, kVisualDiagnosticsEnd);
+}
+
+std::string_view LastVisualSummary(std::string_view text) {
+    return LastBlock(text, kVisualSummaryBegin, kVisualSummaryEnd);
+}
+
+std::string LastBlockOf(const std::filesystem::path& file, std::string_view begin, std::string_view end) {
+    constexpr size_t kChunk = 1024 * 1024;
+    constexpr uintmax_t kMostScanned = 256ull * 1024 * 1024;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(file, ec);
+    if (ec) return {};
+    std::string found;
+    // Chunks overlap by a whole block, so a block crossing a chunk boundary is whole in the next chunk.
+    for (uintmax_t offset = 0; offset < size && offset < kMostScanned;) {
+        const std::string chunk = ReadPart(file, offset, kChunk);
+        if (chunk.empty()) break;
+        if (const std::string_view block = LastBlock(chunk, begin, end); !block.empty()) found = block;
+        if (offset + chunk.size() >= size) break;
+        offset += chunk.size() > kMostVisualDiagnosticsBytes ? chunk.size() - kMostVisualDiagnosticsBytes : chunk.size();
+    }
+    return found;
+}
+
+std::string LastVisualDiagnosticsOf(const std::filesystem::path& file) {
+    return LastBlockOf(file, kVisualDiagnosticsBegin, kVisualDiagnosticsEnd);
+}
+
+std::string WithVisualDiagnostics(std::string_view scrubbed, std::span<const std::string_view> blocks, size_t most) {
+    const std::string tail = LastBytes(scrubbed, most);
+    std::string front;
+    for (const std::string_view block : blocks) {
+        if (block.empty() || tail.find(block) != std::string::npos) continue;
+        // Room is kept for the end of the log itself.
+        if (front.size() + block.size() + 1 > most / 5 * 4) continue;
+        front += block;
+        if (!front.ends_with('\n')) front += '\n';
+    }
+    if (front.empty()) return tail;
+    return front + LastBytes(scrubbed, most - front.size());
+}
+
+std::string WithVisualDiagnostics(std::string_view scrubbed, std::string_view block, size_t most) {
+    const std::string_view blocks[] = {block};
+    return WithVisualDiagnostics(scrubbed, blocks, most);
+}
+
+namespace {
+
+constexpr std::string_view kVisualSessionStarted = "Visual diagnostics: session ";
+constexpr std::string_view kIncidentBegin = "PERFORMANCE INCIDENT BEGIN ";
+constexpr std::string_view kIncidentEnd = "PERFORMANCE INCIDENT END ";
+constexpr std::string_view kIncidentOneLine = "PERFORMANCE INCIDENT P";
+constexpr std::string_view kStutters = "PERFORMANCE STUTTERS ";
+constexpr std::string_view kTransition = "PERFORMANCE TRANSITION ";
+constexpr std::string_view kRunTotals = "Performance incidents this run: ";
+constexpr std::string_view kSoFar = "Performance incidents so far: ";
+constexpr std::string_view kOngoing = "PERFORMANCE STALL ONGOING ";
+constexpr std::string_view kAggregated = "PERFORMANCE INCIDENTS AGGREGATED ";
+constexpr size_t kMostIncidentBlocks = 300;
+constexpr size_t kMostSideLines = 60;
+
+std::string_view WithoutPrefix(std::string_view line, std::string_view marker) {
+    const size_t at = line.find(marker);
+    return at == std::string_view::npos ? std::string_view() : line.substr(at);
+}
+
+struct IncidentBlock {
+    std::vector<std::string> lines;
+    bool severe = false, complete = false;
+    double seconds = 0;
+    uint64_t order = 0;
+
+    std::string Summary() const {
+        std::string line = lines.size() > 1 ? lines[1] : lines.front();
+        if (line.size() > 240) line.resize(240);
+        return line + (complete ? "" : " [block cut off]");
+    }
+};
+
+// Reads the log's lines once, in order: the timeline records into a model, the performance incidents as whole blocks.
+class DiagnosticsReader {
+public:
+    void Line(std::string_view line) {
+        std::string_view rest;
+        if (AlnVisualTimeline::TypeOf(line, rest) != AlnVisualTimeline::LineType::None) {
+            if (!AlnVisualTimeline::ParseLine(model_, line)) ++model_.unknown_lines;
+            return;
+        }
+        if (!visual_started_ && line.find(kVisualSessionStarted) != std::string_view::npos &&
+            line.find("started at guest frame") != std::string_view::npos)
+            visual_started_ = true;
+        if (open_) {
+            open_->lines.emplace_back(line);
+            if (!WithoutPrefix(line, kIncidentEnd).empty()) {
+                open_->complete = true;
+                Keep(std::move(*open_));
+                open_.reset();
+            } else if (open_->lines.size() > 400) {
+                Keep(std::move(*open_));
+                open_.reset();
+            }
+            return;
+        }
+        if (const std::string_view begin = WithoutPrefix(line, kIncidentBegin); !begin.empty()) {
+            open_.emplace();
+            open_->order = ++order_;
+            open_->lines.emplace_back(begin);
+        } else if (const std::string_view one = WithoutPrefix(line, kIncidentOneLine); !one.empty()) {
+            Side(one_line_, one, one_line_dropped_);
+        } else if (const std::string_view s = WithoutPrefix(line, kStutters); !s.empty()) {
+            Side(side_, s, side_dropped_);
+        } else if (const std::string_view t = WithoutPrefix(line, kTransition); !t.empty()) {
+            Side(side_, t, side_dropped_);
+        } else if (const std::string_view g = WithoutPrefix(line, kAggregated); !g.empty()) {
+            Side(aggregated_, g, aggregated_dropped_);
+        } else if (const std::string_view o = WithoutPrefix(line, kOngoing); !o.empty()) {
+            Side(side_, o, side_dropped_);
+        } else if (const std::string_view total = WithoutPrefix(line, kRunTotals); !total.empty()) {
+            totals_.emplace_back(total);
+            if (totals_.size() > 4) totals_.erase(totals_.begin());
+        } else if (const std::string_view so_far = WithoutPrefix(line, kSoFar); !so_far.empty()) {
+            so_far_ = std::string(so_far);
+        }
+    }
+
+    // The log's last bytes without a line break: a record the game was still writing.
+    void Partial(std::string_view tail) {
+        std::string_view rest;
+        if (AlnVisualTimeline::TypeOf(tail, rest) != AlnVisualTimeline::LineType::None) ++model_.partial_lines;
+        if (open_) {
+            Keep(std::move(*open_));
+            open_.reset();
+        }
+    }
+
+    LogDiagnostics Take() {
+        if (open_) {
+            Keep(std::move(*open_));
+            open_.reset();
+        }
+        LogDiagnostics out;
+        out.timeline = AlnVisualTimeline::ReportBlock(std::move(model_));
+        if (out.timeline.empty() && visual_started_) {
+            out.timeline = std::string(AlnVisualTimeline::ReportBegin) +
+                           "\ntimeline: unavailable: Visual Diagnostics ran but the log holds no timeline records (a "
+                           "build before 0.2.2 wrote none, or the log was cut)\n" +
+                           AlnVisualTimeline::ReportEnd + "\n";
+        }
+        out.performance = Performance();
+        return out;
+    }
+
+private:
+    void Side(std::vector<std::string>& lines, std::string_view line, uint64_t& dropped) {
+        lines.emplace_back(line);
+        if (lines.size() > kMostSideLines) {
+            lines.erase(lines.begin());
+            ++dropped;
+        }
+    }
+
+    static double Degraded(const IncidentBlock& b) {
+        for (const std::string& line : b.lines) {
+            const size_t at = line.find(" result: ");
+            if (at != std::string::npos) return std::atof(line.c_str() + at + 9);
+        }
+        return 0;
+    }
+
+    // The least important incident gives way when the log holds more than can be kept; it stays as one line.
+    void Keep(IncidentBlock block) {
+        block.severe = block.lines.size() > 1 && block.lines[1].find(": severe") != std::string::npos;
+        block.seconds = Degraded(block);
+        blocks_.push_back(std::move(block));
+        if (blocks_.size() <= kMostIncidentBlocks) return;
+        const auto least = std::min_element(blocks_.begin(), blocks_.end(), [](const IncidentBlock& a, const IncidentBlock& b) {
+            return a.severe != b.severe ? !a.severe : a.seconds < b.seconds;
+        });
+        Side(one_line_, least->Summary(), one_line_dropped_);
+        blocks_.erase(least);
+    }
+
+    std::string Performance() const {
+        if (blocks_.empty() && one_line_.empty() && side_.empty() && totals_.empty() && aggregated_.empty()) return {};
+        // A run that ended without its totals line (a crash) still has the last periodic one.
+        std::vector<std::string> totals = totals_;
+        if (totals.empty() && !so_far_.empty()) totals.push_back(so_far_);
+        const std::string head = std::string(kPerformanceReportBegin) + "\n";
+        const std::string end = std::string(kPerformanceReportEnd) + "\n";
+        size_t used = head.size() + end.size() + 200;
+        for (const std::string& t : totals) used += t.size() + 1;
+        for (const std::string& g : aggregated_) used += g.size() + 1;
+        // Whole blocks by importance: the first and the last incident, then severe and long ones.
+        std::vector<size_t> order(blocks_.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            const auto edge = [&](size_t i) { return i == 0 || i + 1 == blocks_.size(); };
+            if (edge(a) != edge(b)) return edge(a);
+            if (blocks_[a].severe != blocks_[b].severe) return blocks_[a].severe;
+            return blocks_[a].seconds > blocks_[b].seconds;
+        });
+        const size_t whole_budget = kPerformanceReportBytes * 3 / 4;
+        std::vector<bool> whole(blocks_.size());
+        for (size_t i : order) {
+            size_t bytes = 0;
+            for (const std::string& line : blocks_[i].lines) bytes += line.size() + 1;
+            if (used + bytes > whole_budget) continue;
+            whole[i] = true;
+            used += bytes;
+        }
+        std::string body;
+        size_t summarized = 0, unlisted = 0;
+        for (size_t i = 0; i < blocks_.size(); ++i) {
+            if (whole[i]) {
+                for (const std::string& line : blocks_[i].lines) body += line + "\n";
+                if (!blocks_[i].complete) body += "(this incident's block was cut off: the game stopped while writing it)\n";
+                continue;
+            }
+            const std::string line = blocks_[i].Summary();
+            if (used + line.size() + 1 > kPerformanceReportBytes - 400) {
+                ++unlisted;
+                continue;
+            }
+            body += line + "\n";
+            used += line.size() + 1;
+            ++summarized;
+        }
+        std::string side;
+        size_t side_unlisted = 0;
+        for (const std::vector<std::string>* lines : {&one_line_, &side_}) {
+            for (auto it = lines->rbegin(); it != lines->rend(); ++it) {
+                if (used + it->size() + 1 > kPerformanceReportBytes - 200) {
+                    ++side_unlisted;
+                    continue;
+                }
+                side.insert(0, *it + "\n");
+                used += it->size() + 1;
+            }
+        }
+        std::string out = head;
+        for (const std::string& t : totals) out += t + "\n";
+        for (const std::string& g : aggregated_) out += g + "\n";
+        if (aggregated_dropped_) out += "performance: " + std::to_string(aggregated_dropped_) + " older aggregated lines left out\n";
+        out += "performance: " + std::to_string(blocks_.size()) + " incident blocks in the log, " +
+               std::to_string(blocks_.size() - summarized - unlisted) + " shown whole, " + std::to_string(summarized) +
+               " as their first line, " + std::to_string(unlisted) + " not listed; " +
+               std::to_string(side_unlisted + one_line_dropped_ + side_dropped_) +
+               " older one-line records (stutters, transitions, later incidents) left out\n";
+        return out + body + side + end;
+    }
+
+    AlnVisualTimeline::Model model_;
+    bool visual_started_ = false;
+    std::optional<IncidentBlock> open_;
+    std::vector<IncidentBlock> blocks_;
+    std::vector<std::string> one_line_, side_, totals_, aggregated_;
+    std::string so_far_;
+    uint64_t order_ = 0, one_line_dropped_ = 0, side_dropped_ = 0, aggregated_dropped_ = 0;
+};
+
+constexpr std::string_view kLogStartEnd = "--- end of the log's start; the lines up to the log's end below are left out ---\n";
+
+// Whole lines of `text` from its start, at most `most` bytes.
+std::string_view FirstLines(std::string_view text, size_t most) {
+    if (text.size() <= most) return text;
+    const size_t line = text.rfind('\n', most - 1);
+    return line == std::string_view::npos ? std::string_view() : text.substr(0, line + 1);
+}
+
+// The log's end without what the sections in front already hold: timeline records and the session's minute line
+// when the timeline is there, performance records when they are.
+std::string WithoutSummarizedLines(std::string_view text, bool timeline, bool performance) {
+    std::string out;
+    out.reserve(text.size());
+    bool in_incident = false;
+    while (!text.empty()) {
+        const size_t nl = text.find('\n');
+        const std::string_view line = text.substr(0, nl == std::string_view::npos ? text.size() : nl + 1);
+        text.remove_prefix(line.size());
+        std::string_view rest;
+        bool drop = false;
+        if (timeline) {
+            drop = AlnVisualTimeline::TypeOf(line, rest) != AlnVisualTimeline::LineType::None ||
+                   line.find("Visual diagnostics session, ") != std::string_view::npos;
+        }
+        if (performance) {
+            // A block still open at the end of the log was cut off by a crash: its lines and the crash lines after it
+            // stay in the body; the performance section already names the incomplete block.
+            if (!WithoutPrefix(line, kIncidentBegin).empty()) {
+                in_incident = text.find(kIncidentEnd) != std::string_view::npos;
+            }
+            drop = drop || in_incident || !WithoutPrefix(line, kIncidentOneLine).empty() ||
+                   !WithoutPrefix(line, kStutters).empty() || !WithoutPrefix(line, kTransition).empty() ||
+                   !WithoutPrefix(line, kRunTotals).empty() || !WithoutPrefix(line, kSoFar).empty() ||
+                   !WithoutPrefix(line, kOngoing).empty() || !WithoutPrefix(line, kAggregated).empty();
+            if (in_incident && !WithoutPrefix(line, kIncidentEnd).empty()) in_incident = false;
+        }
+        if (!drop) out += line;
+    }
+    return out;
+}
+
+} // namespace
+
+LogDiagnostics DiagnosticsOfText(std::string_view text) {
+    DiagnosticsReader reader;
+    while (!text.empty()) {
+        const size_t nl = text.find('\n');
+        if (nl == std::string_view::npos) {
+            reader.Partial(text);
+            break;
+        }
+        reader.Line(text.substr(0, nl));
+        text.remove_prefix(nl + 1);
+    }
+    return reader.Take();
+}
+
+LogDiagnostics DiagnosticsOf(const fs::path& log) {
+    constexpr size_t kChunk = 1024 * 1024;
+    constexpr uintmax_t kMostScanned = 256ull * 1024 * 1024;
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(log, ec);
+    if (ec) return {};
+    DiagnosticsReader reader;
+    std::string carry;
+    for (uintmax_t offset = 0; offset < size && offset < kMostScanned;) {
+        const std::string chunk = ReadPart(log, offset, kChunk);
+        if (chunk.empty()) break;
+        offset += chunk.size();
+        std::string_view text = chunk;
+        if (!carry.empty()) {
+            const size_t nl = text.find('\n');
+            carry += text.substr(0, nl == std::string_view::npos ? text.size() : nl);
+            if (nl == std::string_view::npos) continue;
+            reader.Line(carry);
+            carry.clear();
+            text.remove_prefix(nl + 1);
+        }
+        while (!text.empty()) {
+            const size_t nl = text.find('\n');
+            if (nl == std::string_view::npos) {
+                carry = std::string(text);
+                break;
+            }
+            reader.Line(text.substr(0, nl));
+            text.remove_prefix(nl + 1);
+        }
+    }
+    if (!carry.empty()) reader.Partial(carry);
+    return reader.Take();
+}
+
+std::string ComposeReportLog(std::string_view scrubbed, std::string_view log_start, std::string_view timeline,
+                             std::string_view performance, std::span<const std::string_view> blocks, size_t most) {
+    const std::string body = WithoutSummarizedLines(scrubbed, !timeline.empty(), !performance.empty());
+    // At least a fifth stays for the log's end, where errors and crashes are.
+    const size_t front_most = most - most / 5;
+    struct Section {
+        std::string_view text, name;
+        bool kept = false;
+    };
+    std::string_view start = FirstLines(log_start, kLogStartBytes);
+    // Startup lines only: diagnostic records there are in their own sections already.
+    const size_t marker = std::min(start.find("VISUAL DIAGNOSTICS"), start.find("PERFORMANCE "));
+    if (marker != std::string_view::npos) {
+        const size_t line = start.rfind('\n', marker);
+        start = line == std::string_view::npos ? std::string_view() : start.substr(0, line + 1);
+    }
+    // In priority order; written in the order of the log (start, performance, timeline, capture, summary).
+    std::vector<Section> sections{{performance, "performance incidents"}, {timeline, "Visual Diagnostics timeline"},
+                                  {start, "log start"}};
+    for (size_t i = blocks.size(); i-- > 0;) {
+        sections.push_back({blocks[i], i == 0 ? "last Visual Diagnostics capture" : "last Visual Diagnostics summary"});
+    }
+    std::string omitted;
+    size_t used = 0;
+    for (Section& s : sections) {
+        if (s.text.empty()) continue;
+        const std::string_view first_line = s.text.substr(0, s.text.find('\n'));
+        if (LastBytes(body, most - used).find(first_line) != std::string::npos && body.find(s.text) != std::string::npos) continue;
+        const size_t extra = s.text.size() + 1 + (s.name == "log start" ? kLogStartEnd.size() : 0);
+        if (used + extra + 160 > front_most) {
+            omitted += (omitted.empty() ? "" : ", ") + std::string(s.name);
+            continue;
+        }
+        s.kept = true;
+        used += extra;
+    }
+    std::string front;
+    auto append = [&](std::string_view text) {
+        front += text;
+        if (!front.ends_with('\n')) front += '\n';
+    };
+    if (sections[2].kept) {
+        append(start);
+        front += kLogStartEnd;
+    }
+    for (size_t i : {size_t(0), size_t(1)}) {
+        if (sections[i].kept) append(sections[i].text);
+    }
+    for (size_t i = sections.size(); i-- > 3;) {
+        if (sections[i].kept) append(sections[i].text);
+    }
+    if (!omitted.empty()) front += "Bug Report: left out to stay within " + std::to_string(most / 1024) + " KiB: " + omitted + "\n";
+    if (front.empty()) return LastBytes(body, most);
+    return front + LastBytes(body, most - front.size());
+}
+
+const GameBuild* SessionBuild(std::string_view log_head) {
+    std::string_view game_label, launcher_label;
+    const auto label_after = [](std::string_view line, std::string_view prefix, std::string_view end) {
+        line.remove_prefix(prefix.size());
+        return line.substr(0, line.find(end));
+    };
+    for (size_t at = 0; at < log_head.size();) {
+        const size_t end = std::min(log_head.find('\n', at), log_head.size());
+        std::string_view line = log_head.substr(at, end - at);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (line.starts_with("ALN: game build ")) {
+            game_label = label_after(line, "ALN: game build ", "\n");
+        } else if (line.starts_with("Game: build ")) {
+            game_label = label_after(line, "Game: build ", ",");
+        } else if (line.starts_with("Launcher: build ")) {
+            launcher_label = label_after(line, "Launcher: build ", " (");
+        }
+        at = end + 1;
+    }
+    const std::string_view label = game_label.empty() ? launcher_label : game_label;
+    for (const GameBuild& build : SupportedBuilds()) {
+        if (label == build.label) return &build;
+    }
+    return nullptr;
+}
+
+ReportFacts SessionReportFacts(const ReportFacts& facts, const GameLog& log) {
+    const GameBuild* build = SessionBuild(SessionHead(log.path));
+    if (!build || (facts.cusa == build->title_id && facts.game_version == build->version)) return facts;
+    ReportFacts session = facts;
+    session.game_build = BuildDisplayName(*build);
+    session.game_version = build->version;
+    session.cusa = build->title_id;
+    return session;
+}
+
+std::optional<IncidentPackage> BuildIncidentPackage(std::string_view description, const GameLog& log, const ReportFacts& facts,
+                                                    const PrivateFacts& private_facts, bool attach_crash_dump) {
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(log.path, ec);
+    if (ec || size == 0) return std::nullopt;
+    const uintmax_t offset = size > kLogTailBytes ? size - kLogTailBytes : 0;
+    std::string raw = ReadPart(log.path, offset, size_t(size - offset));
+    if (raw.empty()) return std::nullopt;
+    if (offset > 0) {
+        const size_t line = raw.find('\n');
+        if (line != std::string::npos) raw.erase(0, line + 1);
+    }
+    const std::string scrubbed = ScrubText(raw, private_facts);
+    const std::string capture = ScrubText(LastVisualDiagnosticsOf(log.path), private_facts);
+    const std::string session_summary =
+        ScrubText(LastBlockOf(log.path, kVisualSummaryBegin, kVisualSummaryEnd), private_facts);
+    const std::string_view blocks[] = {LastVisualDiagnostics(capture), LastVisualSummary(session_summary)};
+    std::string log_start = ScrubText(ReadPart(log.path, 0, kLogStartBytes), private_facts);
+    if (size > kLogStartBytes) {
+        const size_t line = log_start.rfind('\n');
+        log_start.resize(line == std::string::npos ? 0 : line + 1);
+    }
+    const LogDiagnostics diagnostics = DiagnosticsOf(log.path);
+    const std::string timeline = ScrubText(diagnostics.timeline, private_facts);
+    const std::string performance = ScrubText(diagnostics.performance, private_facts);
+    std::string text = ComposeReportLog(scrubbed, log_start, timeline, performance, blocks, kMostLogBytes);
+    std::string legacy = text.size() > kLegacyLogBytes ? WithVisualDiagnostics(scrubbed, blocks, kLegacyLogBytes) : std::string();
+    if (text.find_first_not_of(" \t\n") == std::string::npos) return std::nullopt;
+    const bool clipped = offset > 0 || text.size() < scrubbed.size() || !scrubbed.ends_with(text);
+
+    std::string summary = ScrubText(TrimmedDescription(description), private_facts);
+    summary.resize(BytesOfCharacters(summary, kMostDescriptionCharacters));
+    if (summary.empty()) return std::nullopt;
+
+    ReportFacts session = SessionReportFacts(facts, log);
+    const size_t first = session.operating_system.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        session.operating_system.clear();
+    } else {
+        const size_t last = session.operating_system.find_last_not_of(" \t\r\n");
+        session.operating_system = session.operating_system.substr(first, last - first + 1);
+    }
+    session.operating_system.resize(BytesOfCharacters(session.operating_system, 64));
+    std::string values[] = {std::move(summary), session.launcher_version, session.game_build, session.game_version,
+                            session.cusa, session.operating_system, log.name, clipped ? "yes" : "no", std::move(text)};
+    IncidentPackage package;
+    for (size_t i = 0; i < std::size(kFieldNames); ++i) package.fields.push_back({kFieldNames[i].key, kFieldNames[i].label, std::move(values[i])});
+    package.crash_dump_requested = attach_crash_dump;
+    package.legacy_log_text = std::move(legacy);
+    if (attach_crash_dump && log.crash && CheckCrashDump(log, log.crash->path) == DumpProblem::kNone &&
+        RecheckCrashDump(*log.crash) == DumpProblem::kNone) {
+        package.crash_dump = CrashDump{log.crash->path, DumpNameOf(log.name), log.crash->bytes, log.crash->written};
+    }
+    return package;
+}
+
+IncidentPackage SentReportOf(const net::Json& report) {
+    IncidentPackage package;
+    for (const FieldName& name : kFieldNames) package.fields.push_back({name.key, name.label, report[name.key].as_string()});
+    return package;
+}
+
+std::string IncidentPreviewText(const IncidentPackage& package) {
+    std::string out;
+    for (const IncidentField& field : package.fields) {
+        const std::string label = Tr(std::string(field.label));
+        if (field.key == kDescriptionKey || field.key == kLogTextKey) {
+            out += (out.empty() ? "" : "\n") + label + ":\n" + field.value + "\n";
+            if (field.key == kDescriptionKey) out += "\n";
+        } else {
+            out += label + ": " + (field.value.empty() ? "-" : field.value) + "\n";
+        }
+    }
+    if (package.crash_dump) {
+        out += "\n" + std::string(Tr("Crash report")) + ": " + package.crash_dump->name + " (" + LogSizeText(package.crash_dump->bytes) +
+               ", " + Tr("sent as a file, not shown here") + ")\n";
+    }
+    return out;
+}
+
+namespace {
+
+net::Json RequestBodyOf(const IncidentPackage& package, bool announce_dump) {
+    net::Json body = net::Json::Object();
+    for (const IncidentField& field : package.fields) body.set(field.key, field.value);
+    if (package.crash_dump && announce_dump) {
+        body.set("dump_file", package.crash_dump->name);
+        body.set("dump_bytes", int64_t(package.crash_dump->bytes));
+    }
+    return body;
+}
+
+} // namespace
+
+net::Json IncidentRequestBody(const IncidentPackage& package) { return RequestBodyOf(package, true); }
+
+IncidentOutcome IncidentOutcomeOf(const std::string& code) {
+    if (code == "ok") return IncidentOutcome::kSent;
+    if (code == "incident_hourly_limit" || code == "limit") return IncidentOutcome::kRecentLimit;
+    if (code == "incident_daily_limit") return IncidentOutcome::kDailyLimit;
+    if (code == "bad_request" || code == "too_large") return IncidentOutcome::kRefused;
+    if (code == net::kLinkLost || code == net::kUnreachable || code == "timeout") return IncidentOutcome::kUnreachable;
+    return IncidentOutcome::kServiceError;
+}
+
+const char* IncidentLimitTitle(IncidentOutcome outcome) {
+    if (outcome == IncidentOutcome::kRecentLimit) return "Too many reports were sent recently";
+    if (outcome == IncidentOutcome::kDailyLimit) return "Daily report limit reached";
+    return nullptr;
+}
+
+TrackedReport TrackedReportOf(const IncidentPackage& package, const IncidentReceipt& receipt) {
+    TrackedReport report;
+    report.ticket = receipt.ticket;
+    report.receipt = receipt.credential;
+    report.submitted_at = receipt.submitted_at;
+    report.status_updated_at = receipt.submitted_at;
+    report.description = package.Value(kDescriptionKey);
+    report.log_file = package.Value("log_file");
+    report.launcher_version = package.Value("launcher_version");
+    report.game_build = package.Value("game_build");
+    report.cusa = package.Value("cusa");
+    report.operating_system = package.Value("operating_system");
+    return report;
+}
+
+net::Json IncidentStatusRequest(const std::vector<TrackedReport>& reports) {
+    net::Json list = net::Json::Array();
+    for (size_t i = 0; i < std::min(reports.size(), kMostTrackedReports); ++i) {
+        net::Json claim = net::Json::Object();
+        claim.set("ticket", reports[i].ticket);
+        claim.set("receipt", reports[i].receipt);
+        list.push(std::move(claim));
+    }
+    net::Json body = net::Json::Object();
+    body.set("reports", std::move(list));
+    return body;
+}
+
+std::vector<ReportStatus> ReadReportStatuses(const net::Json& answer) {
+    std::vector<ReportStatus> statuses;
+    if (!answer["reports"].is_array()) return statuses;
+    for (const net::Json& entry : answer["reports"].items()) {
+        const std::string& feedback = entry["test_feedback"].as_string();
+        statuses.push_back({entry["ticket"].as_string(), entry["status"].as_string(), entry["status_updated_at"].as_int(),
+                            entry["fixed_version"].as_string(), entry["player_message"].as_string(),
+                            feedback == kTestFixed || feedback == kTestNotFixed ? feedback : std::string()});
+    }
+    return statuses;
+}
+
+namespace {
+
+enum class DumpStep { kDone, kRetry, kStop };
+
+net::Json ReceiptClaim(const std::string& ticket, const std::string& receipt) {
+    net::Json claim = net::Json::Object();
+    claim.set("ticket", ticket);
+    claim.set("receipt", receipt);
+    return claim;
+}
+
+// One pass on an open connection: ask where the service's copy ends, send the rest in chunks read from the file, close the
+// upload. kRetry for a connection that failed, kStop for anything another try cannot mend.
+DumpStep SendDumpOnce(net::LobbySession& session, const net::Json& claim, const CrashDump& dump) {
+    if (RecheckCrashDump(dump) != DumpProblem::kNone) return DumpStep::kStop;
+    std::string code;
+    const std::optional<net::Json> begun = session.call(kIncidentDumpOperation, claim, &code);
+    if (!begun) return code == "not_found" || code == "bad_request" || code == "too_large" ? DumpStep::kStop : DumpStep::kRetry;
+    if ((*begun)["bytes"].as_u64() != dump.bytes) return DumpStep::kStop;
+    if ((*begun)["complete"].as_bool()) return DumpStep::kDone;
+    uint64_t at = (*begun)["stored"].as_u64();
+    if (at > dump.bytes) return DumpStep::kStop;
+    std::ifstream in(dump.path, std::ios::binary);
+    if (!in) return DumpStep::kStop;
+    in.seekg(std::streamoff(at));
+    constexpr size_t kHeader = sizeof(kDumpFrameHeader);
+    std::vector<uint8_t> frame(kHeader + kDumpChunkBytes);
+    std::copy(std::begin(kDumpFrameHeader), std::end(kDumpFrameHeader), frame.begin());
+    while (at < dump.bytes) {
+        const size_t want = size_t(std::min<uint64_t>(kDumpChunkBytes, dump.bytes - at));
+        in.read(reinterpret_cast<char*>(frame.data() + kHeader), std::streamsize(want));
+        if (size_t(in.gcount()) != want) return DumpStep::kStop;
+        if (!session.send_binary(frame.data(), kHeader + want)) return DumpStep::kRetry;
+        at += want;
+    }
+    if (session.call(kIncidentDumpEndOperation, claim, &code)) return DumpStep::kDone;
+    return code == "bad_request" || code == "not_found" ? DumpStep::kStop : DumpStep::kRetry;
+}
+
+// `open` is the connection that filed the report, when there is one; later tries open their own, which need no sign-in.
+CrashUpload UploadCrashDumpOn(const net::OnlineConfig& config, net::LobbySession* open, const std::string& ticket,
+                              const std::string& receipt, const CrashDump& dump) {
+    const net::Json claim = ReceiptClaim(ticket, receipt);
+    net::LobbySession own;
+    net::LobbySession* session = open;
+    for (int attempt = 0; attempt < kDumpUploadAttempts && RecheckCrashDump(dump) == DumpProblem::kNone; ++attempt) {
+        if (!session || !session->connected()) {
+            if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(kDumpRetryPauseMs * attempt));
+            std::string error;
+            if (config.lobby.empty() || !own.connect(config.lobby, &error)) continue;
+            session = &own;
+        }
+        const DumpStep step = SendDumpOnce(*session, claim, dump);
+        if (step == DumpStep::kDone) {
+            std::printf("Bug report: crash report %s uploaded for %s\n", dump.name.c_str(), ticket.c_str());
+            return CrashUpload::kUploaded;
+        }
+        session->close();
+        if (step == DumpStep::kStop) break;
+    }
+    std::printf("Bug report: crash report %s was not uploaded for %s\n", dump.name.c_str(), ticket.c_str());
+    return CrashUpload::kFailed;
+}
+
+} // namespace
+
+CrashUpload UploadCrashDump(const net::OnlineConfig& config, const std::string& ticket, const std::string& receipt,
+                            const CrashDump& dump) {
+    return UploadCrashDumpOn(config, nullptr, ticket, receipt, dump);
+}
+
+IncidentReceipt FileIncident(const net::OnlineConfig& config, const fs::path& user_dir, const std::string& game,
+                             const IncidentPackage& package) {
+    if (config.lobby.empty()) {
+        std::printf("Bug report: no report service is configured\n");
+        return NotSent(IncidentOutcome::kUnreachable);
+    }
+    const net::Identity identity = net::load_identity(user_dir);
+    if (!identity.ok()) {
+        std::printf("Bug report: no online identity (%s)\n", identity.error.c_str());
+        return {};
+    }
+    net::LobbySession session;
+    std::string error, refusal;
+    if (!session.open(config.lobby, net::hello_body(identity, net::online_id(config.name, identity.account), game, false), nullptr, &error, 8000,
+                      &refusal)) {
+        std::printf("Bug report: no session: %s\n", error.c_str());
+        return NotSent(refusal.empty() ? IncidentOutcome::kUnreachable : IncidentOutcomeOf(refusal));
+    }
+    // A dump that changed after the player chose it is not announced; the report goes without it.
+    const bool dump_ready = package.crash_dump && RecheckCrashDump(*package.crash_dump) == DumpProblem::kNone;
+    std::string code;
+    std::optional<net::Json> answer = session.call(kIncidentOperation, RequestBodyOf(package, dump_ready), &code);
+    if (!answer && code == "too_large" && !package.legacy_log_text.empty()) {
+        std::printf("Bug report: the report service takes a shorter log; sending the last %zu KiB\n", kLegacyLogBytes / 1024);
+        IncidentPackage shorter = package;
+        for (IncidentField& field : shorter.fields) {
+            if (field.key == kLogTextKey) field.value = package.legacy_log_text;
+            if (field.key == "log_clipped") field.value = "yes";
+        }
+        code.clear();
+        answer = session.call(kIncidentOperation, RequestBodyOf(shorter, dump_ready), &code);
+    }
+    if (!answer) {
+        session.close();
+        std::printf("Bug report: not accepted (%s)\n", code.c_str());
+        return NotSent(IncidentOutcomeOf(code));
+    }
+    const std::string ticket = (*answer)["ticket"].as_string();
+    if (ticket.empty()) {
+        session.close();
+        return {};
+    }
+    std::printf("Bug report: sent as %s\n", ticket.c_str());
+    const std::string& credential = (*answer)["receipt"].as_string();
+    IncidentReceipt receipt{IncidentOutcome::kSent, ticket, IsReceipt(credential) ? credential : std::string(), (*answer)["submitted_at"].as_int()};
+    if (package.crash_dump) {
+        receipt.crash = !dump_ready || receipt.credential.empty() || (*answer)["dump"].as_string() != "expected"
+                            ? CrashUpload::kFailed
+                            : UploadCrashDumpOn(config, &session, ticket, receipt.credential, *package.crash_dump);
+    } else if (package.crash_dump_requested) {
+        receipt.crash = CrashUpload::kFailed;
+    }
+    session.close();
+    return receipt;
+}
+
+std::optional<std::vector<ReportStatus>> FetchReportStatuses(const net::OnlineConfig& config, const std::vector<TrackedReport>& reports) {
+    if (config.lobby.empty()) return std::nullopt;
+    net::LobbySession session;
+    std::string error, code;
+    if (!session.connect(config.lobby, &error)) return std::nullopt;
+    const std::optional<net::Json> answer = session.call(kIncidentStatusOperation, IncidentStatusRequest(reports), &code);
+    session.close();
+    // A report left out of the answer counts as deleted, so an answer without the list is no answer.
+    if (!answer || !(*answer)["reports"].is_array()) return std::nullopt;
+    return ReadReportStatuses(*answer);
+}
+
+std::optional<IncidentPackage> FetchSentReport(const net::OnlineConfig& config, const TrackedReport& report) {
+    if (config.lobby.empty()) return std::nullopt;
+    net::LobbySession session;
+    std::string error, code;
+    if (!session.connect(config.lobby, &error)) return std::nullopt;
+    net::Json body = net::Json::Object();
+    body.set("ticket", report.ticket);
+    body.set("receipt", report.receipt);
+    const std::optional<net::Json> answer = session.call(kIncidentReadOperation, std::move(body), &code);
+    session.close();
+    if (!answer) return std::nullopt;
+    return SentReportOf((*answer)["report"]);
+}
+
+FeedbackAnswer FeedbackAnswerOf(const std::string& code, const net::Json& reply, std::string_view requested) {
+    constexpr size_t kMostDetailBytes = 80;
+    FeedbackAnswer answer{FeedbackOutcome::kFailed, "call", code, reply["detail"].as_string().substr(0, kMostDetailBytes)};
+    if (code == "ok") {
+        answer.outcome = reply["test_feedback"].as_string() == requested ? FeedbackOutcome::kSaved : FeedbackOutcome::kFailed;
+        if (answer.outcome == FeedbackOutcome::kFailed) answer.code = "malformed_reply";
+    } else if (code == "stale_request") {
+        answer.outcome = FeedbackOutcome::kStale;
+    } else if (code == "already_answered") {
+        answer.outcome = FeedbackOutcome::kAlreadyAnswered;
+    } else if (code == "not_found") {
+        answer.outcome = FeedbackOutcome::kGone;
+    } else if (code == "bad_request" && !reply.has("detail")) {
+        // A Worker from before test requests refuses the operation itself and names no field; this one always names it.
+        answer.outcome = FeedbackOutcome::kUnsupported;
+    } else if (code == net::kLinkLost || code == net::kUnreachable || code == "timeout") {
+        answer.outcome = FeedbackOutcome::kUnreachable;
+    }
+    return answer;
+}
+
+FeedbackFollowUp FeedbackFollowUpOf(FeedbackOutcome outcome) {
+    switch (outcome) {
+    case FeedbackOutcome::kSaved:
+        return {true, false, FeedbackNote::kNone};
+    case FeedbackOutcome::kStale:
+        return {false, true, FeedbackNote::kChanged};
+    case FeedbackOutcome::kAlreadyAnswered:
+        return {false, true, FeedbackNote::kAlreadyAnswered};
+    case FeedbackOutcome::kGone:
+        return {false, true, FeedbackNote::kNone};
+    case FeedbackOutcome::kUnsupported:
+        return {false, false, FeedbackNote::kUnsupported};
+    case FeedbackOutcome::kUnreachable:
+        return {false, true, FeedbackNote::kUnreachable};
+    case FeedbackOutcome::kFailed:
+        break;
+    }
+    return {false, false, FeedbackNote::kFailed};
+}
+
+const char* FeedbackNoteText(FeedbackNote note) {
+    switch (note) {
+    case FeedbackNote::kNone:
+        return nullptr;
+    case FeedbackNote::kChanged:
+        return "The developer changed this request. Read the latest instructions and answer again.";
+    case FeedbackNote::kAlreadyAnswered:
+        return "This request was already answered. The answer the developer received is shown.";
+    case FeedbackNote::kUnsupported:
+        return "The online service cannot take answers yet. Try again later.";
+    case FeedbackNote::kUnreachable:
+        return "Could not reach the online service. Your answer was not confirmed; try again.";
+    case FeedbackNote::kFailed:
+        break;
+    }
+    return "Your answer could not be sent. Try again later.";
+}
+
+net::Json IncidentFeedbackRequest(const TrackedReport& report, std::string_view result, const ReportFacts& facts) {
+    net::Json body = net::Json::Object();
+    body.set("ticket", report.ticket);
+    body.set("receipt", report.receipt);
+    body.set("revision", report.status_updated_at);
+    body.set("result", std::string(result));
+    body.set("launcher_version", facts.launcher_version);
+    body.set("game_build", facts.game_build);
+    return body;
+}
+
+FeedbackAnswer SendTestFeedback(const net::OnlineConfig& config, const TrackedReport& report, std::string_view result,
+                                const ReportFacts& facts) {
+    if (config.lobby.empty()) return {FeedbackOutcome::kUnreachable, "connect", net::kUnreachable, "no report service"};
+    net::LobbySession session;
+    std::string error, code;
+    if (!session.connect(config.lobby, &error)) return {FeedbackOutcome::kUnreachable, "connect", net::kUnreachable, error};
+    session.call(kIncidentFeedbackOperation, IncidentFeedbackRequest(report, result, facts), &code);
+    const FeedbackAnswer answer = FeedbackAnswerOf(code, session.last_reply(), result);
+    session.close();
+    return answer;
+}
+
+} // namespace aln

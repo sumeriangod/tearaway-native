@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Tearaway Native
+Comment=PC port of Tearaway Unfolded, bring your own game package
+Exec=AppRun
+Icon=tearaway
+Categories=Game;AdventureGame;
+Keywords=Tearaway;Media Molecule;platformer;
+Terminal=false
+StartupWMClass=tearaway
+Actions=Launcher;
+
+[Desktop Action Launcher]
+Name=Show launcher
+Exec=AppRun --launcher
