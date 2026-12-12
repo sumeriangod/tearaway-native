@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <miniz.h>
 #include <xxhash.h>
@@ -160,8 +161,9 @@ private:
     std::vector<std::optional<std::vector<u8>>> files;
 };
 
-bool MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools& pools,
-                       const Shader::Profile& profile,
+void MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools& pools,
+                       const Shader::Profile& profile, bool merge, StageSlots& slots,
+                       std::unordered_set<u64>& assigned,
                        std::unordered_map<u64, Shader::Info>& program_templates) {
     Serialization::Archive archive{std::move(entry)};
     Serialization::Reader reader{archive};
@@ -196,10 +198,45 @@ bool MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools
         throw Serialization::CorruptData{};
     }
 
+    const u64 original_slot = HashCombine(program_hash, u64(permutation));
+    u64 output_slot = original_slot;
+    if (merge) {
+        // A live draw can already have assigned this slot to a different specialization.
+        // Keep its shader and every pipeline that refers to it.
+        bool available = false;
+        for (u32 i = 0; i < MaxPermutations; ++i) {
+            const u32 candidate = (permutation + i) % MaxPermutations;
+            const u64 key = HashCombine(program_hash, u64(candidate));
+            if (assigned.contains(key)) {
+                continue;
+            }
+            Shader::Info cached_info{};
+            const auto state = CheckRecipeSlot(program_hash, candidate, {slot, slot_size}, profile,
+                                               cached_info);
+            if (cached_info.pgm_hash == program_hash) {
+                program_templates.try_emplace(program_hash, std::move(cached_info));
+            }
+            if (state == RecipeSlot::Matches) {
+                slots.emplace(original_slot, key);
+                assigned.insert(key);
+                return;
+            }
+            if (state == RecipeSlot::Empty) {
+                output_slot = key;
+                permutation = candidate;
+                available = true;
+                break;
+            }
+        }
+        if (!available) {
+            return;
+        }
+    }
+
     auto code = game.Read(source);
     auto geometry = game.Read(geometry_source);
     if (code.empty() || (geometry_source.identity.size && geometry.empty())) {
-        return false;
+        return;
     }
     if (runtime.hw_stage == Shader::HwStage::Geometry) {
         runtime.hw.gs.vs_copy = geometry;
@@ -239,9 +276,9 @@ bool MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools
     info.replay_flat_user_data = {};
     info.replay_tess_constants = nullptr;
     const auto& base = program_templates.try_emplace(program_hash, std::move(info)).first->second;
-    RegisterShaderMeta(base, spec.fetch_shader_data, spec,
-                       HashCombine(program_hash, u64(permutation)), permutation);
-    return true;
+    RegisterShaderMeta(base, spec.fetch_shader_data, spec, output_slot, permutation);
+    slots.emplace(original_slot, output_slot);
+    assigned.insert(output_slot);
 }
 
 } // namespace
@@ -362,6 +399,7 @@ std::optional<Catalog> LoadCatalog() {
             throw Serialization::CorruptData{};
         }
 
+        const u64 digest = XXH3_64bits(bytes.data(), bytes.size());
         Serialization::Archive archive{std::move(bytes)};
         Serialization::Reader reader{archive};
         std::array<char, 4> magic{};
@@ -378,6 +416,7 @@ std::optional<Catalog> LoadCatalog() {
         }
 
         Catalog catalog;
+        catalog.digest = digest;
         for (u32 i = 0; i < num_sources; ++i) {
             auto& name = catalog.sources.emplace_back();
             reader.Read(name);
@@ -405,20 +444,22 @@ std::optional<Catalog> LoadCatalog() {
     return std::nullopt;
 }
 
-u32 MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
-                       const std::function<void()>& progress) {
+StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
+                              bool merge, const std::function<void()>& progress) {
     GameShaders game{catalog.sources};
     std::unordered_map<u64, Shader::Info> program_templates;
-    u32 prepared = 0;
+    std::unordered_set<u64> assigned;
+    StageSlots slots;
     for (auto& entry : catalog.shaders) {
         try {
-            prepared += MaterializeShader(std::move(entry), game, pools, profile, program_templates);
+            MaterializeShader(std::move(entry), game, pools, profile, merge, slots, assigned,
+                              program_templates);
         } catch (const std::exception& error) {
             LOG_WARNING(Render_Vulkan, "Shader recipe left to the game: {}", error.what());
         }
         progress();
     }
-    return prepared;
+    return slots;
 }
 
 } // namespace Vulkan::ShaderRecipes

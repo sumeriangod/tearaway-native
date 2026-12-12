@@ -6,16 +6,12 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded 1.04.
 
-## What's new in v0.2.0
+## What's new in v0.2.1
 
-- **Internal resolution.** Choose 1080p, 1440p or native 4K (3840×2160) in 16:9. The game and HUD use the selected resolution. Higher presets also reserve more graphics memory for render targets, including in experimental 21:9. New profiles start at 1080p and 60 FPS.
-- **Up to 120 FPS (Highly Experimental).** The new gameplay target uses elapsed time for physics and animated textures. Atoi and Iota now keep their original 1.20-second animation loop on the messenger stamps at both 60 and 120 FPS. We recommend 60 FPS for a playthrough.
-- **Fewer first-visit shader stalls.** The first launch with an empty cache now prepares 30 additional shader variants and 28 additional Vulkan pipelines encountered on the route to the Monoliths campfire. The USA 1.04 copy now gets the same preparation as the EU copy. In a native 4K/60 test on an RTX 3080 Ti, the longest frame when opening the journal dropped from 905 ms to 329 ms.
-- **Timing diagnostics.** Press **F3** when movement or an animation looks too fast or too slow. The exported report includes the mark and recent frame timings. Repeated identical video and GPU queue messages are logged once until their values change. [Reporting a timing issue](#troubleshooting)
+- **Gyro recentering.** The game's controller reset now resets the orientation used for motion aiming.
+- **Fewer shader stalls at the Monoliths.** The shader catalog adds 8 variants and 27 Vulkan pipelines for effects including the Guiding Light. The first launch after updating prepares missing entries and keeps the existing compatible shader cache. This works with both supported 1.04 copies.
 
-The native 4K checks cover the messenger stamps and the Monoliths campfire on an RTX 3080 Ti. At the EU campfire, 30-second samples averaged 60.0 FPS at rest and 59.7 FPS with the Guiding Light. The latter included an 84 ms frame. Performance later in the campaign still needs testing.
-
-[Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+[Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -84,7 +80,7 @@ In `tearaway.ini`, `upscaler` uses `fsr3` for FSR 3.1 and `dlss`, `dlss_balanced
 
 ## How it works
 
-The launcher prepares a boot image from the installed game files. On the first run with an empty shader cache, the renderer prepares known shaders and pipelines for the active GPU using shader code from your EU or USA 1.04 copy. This includes effects used in the Monoliths and the journal. The renderer reuses existing caches and compiles missing variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
+The launcher prepares a boot image from the installed game files. On the first run and whenever the shader catalog changes, the renderer prepares missing catalog entries for the active GPU from the shader code in your EU or USA 1.04 copy. This includes effects used in the Monoliths and the journal. It reuses compatible cache entries and compiles other variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
 
 ## Building
 

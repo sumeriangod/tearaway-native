@@ -730,6 +730,39 @@ static std::vector<u32> LoadShaderSpirv(const Shader::Info& info,
     return spirv;
 }
 
+RecipeSlot CheckRecipeSlot(u64 program_hash, size_t permutation, std::span<const u8> expected_spec,
+                           const Shader::Profile& profile, Shader::Info& cached_info) {
+    std::vector<u8> bytes;
+    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
+                                       fmt::format("{:#018x}", HashCombine(program_hash, permutation)),
+                                       bytes);
+    if (bytes.empty()) {
+        return RecipeSlot::Empty;
+    }
+
+    Serialization::Archive archive{std::move(bytes)};
+    Shader::StageSpecialization spec{};
+    spec.info = &cached_info;
+    std::optional<Shader::Gcn::FetchShaderData> fetch;
+    size_t stored_permutation{};
+    if (!LoadShaderMeta(archive, cached_info, fetch, spec, stored_permutation) ||
+        cached_info.pgm_hash != program_hash || stored_permutation != permutation) {
+        cached_info = {};
+        return RecipeSlot::Occupied;
+    }
+
+    Serialization::Archive stored_spec;
+    spec.Serialize(stored_spec);
+    // Draw-time matching can consider different resources compatible. Catalog entries need
+    // the exact state that produced their SPIR-V and Vulkan pipeline.
+    if (!std::ranges::equal(expected_spec, stored_spec.TakeOff())) {
+        return RecipeSlot::Occupied;
+    }
+    return LoadShaderSpirv(cached_info, spec.runtime_info, permutation, profile).empty()
+               ? RecipeSlot::Empty
+               : RecipeSlot::Matches;
+}
+
 void ComputePipelineKey::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer key{ar};
     key.Write(value);
@@ -1214,6 +1247,39 @@ void PipelineCache::WarmUp(const std::function<void(u32, u32)>& progress) {
     FlushFastStartMetadata();
 }
 
+static std::string RemapCatalogPipeline(Serialization::Archive& archive, bool is_compute,
+                                        const ShaderRecipes::StageSlots& slots) {
+    const auto remap = [&](auto& hash) {
+        if (hash == 0) {
+            return true;
+        }
+        const auto found = slots.find(hash);
+        if (found == slots.end()) {
+            return false;
+        }
+        hash = found->second;
+        return true;
+    };
+    auto* serialized_key = archive.CurrPtr();
+    if (is_compute) {
+        ComputePipelineKey key{};
+        key.Deserialize(archive);
+        if (!key.value || !remap(key.value)) {
+            return {};
+        }
+        std::memcpy(serialized_key, &key.value, sizeof(key.value));
+        return ComputeBlobName(key.value);
+    }
+
+    GraphicsPipelineKey key{};
+    key.Deserialize(archive);
+    if (!std::ranges::all_of(key.stage_hashes, remap)) {
+        return {};
+    }
+    std::memcpy(serialized_key, &key, sizeof(key));
+    return GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(key));
+}
+
 bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progress) {
     const auto& game = Common::ElfInfo::Instance();
     auto& db = Storage::DataBase::Instance();
@@ -1230,14 +1296,19 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
         return false;
     }
     constexpr char pending_name[] = "shader_preparation_pending";
+    constexpr char catalog_name[] = "shader_preparation_catalog";
+    std::vector<u8> catalog_id(sizeof(catalog->digest));
+    std::memcpy(catalog_id.data(), &catalog->digest, catalog_id.size());
     const bool reusable = CheckCacheProfile();
     if (!db.IsOpened()) {
         return false;
     }
     if (reusable) {
-        std::vector<u8> pending;
+        std::vector<u8> pending, prepared_catalog;
         db.Load(Storage::BlobType::ShaderProfile, pending_name, pending);
-        if (pending.empty() && db.CountBlobs(Storage::BlobType::PipelineKey) != 0) {
+        db.Load(Storage::BlobType::ShaderProfile, catalog_name, prepared_catalog);
+        if (pending.empty() && prepared_catalog == catalog_id &&
+            db.CountBlobs(Storage::BlobType::PipelineKey) != 0) {
             return false;
         }
     }
@@ -1254,7 +1325,8 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     std::printf("Shader preparation: starting %u variants and %u pipelines before gameplay\n",
                 num_shaders, num_pipelines);
     progress(done, total);
-    const u32 translated = ShaderRecipes::MaterializeShaders(*catalog, pools, profile, advance);
+    const auto slots = ShaderRecipes::MaterializeShaders(*catalog, pools, profile, reusable, advance);
+    u32 reused = 0;
     u32 built = 0;
     const bool shader_writes_finished = db.WaitForWrites();
     if (shader_writes_finished) {
@@ -1268,14 +1340,23 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
                     read.Read(version);
                     read.Read(is_compute);
                     if (version == Serialization::PipelineKeyVersion && is_compute <= 1) {
-                        const bool success = is_compute ? LoadComputePipeline(archive, true)
-                                                        : LoadGraphicsPipeline(archive, true);
-                        if (success) {
-                            const auto key = is_compute
-                                ? ComputeBlobName(compute_key.value)
-                                : GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(sel.graphics_key));
-                            db.Save(Storage::BlobType::PipelineKey, key, archive.TakeOff());
-                            ++built;
+                        auto name = RemapCatalogPipeline(archive, is_compute != 0, slots);
+                        if (!name.empty()) {
+                            std::vector<u8> stored;
+                            if (reusable) {
+                                db.Load(Storage::BlobType::PipelineKey, name, stored);
+                            }
+                            if (!stored.empty()) {
+                                ++reused;
+                            } else {
+                                Serialization::Archive mapped{archive.TakeOff()};
+                                mapped.Advance(sizeof(version) + sizeof(is_compute));
+                                const bool success = is_compute ? LoadComputePipeline(mapped, true)
+                                                                : LoadGraphicsPipeline(mapped, true);
+                                if (success) {
+                                    built += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
+                                }
+                            }
                         }
                     }
                 } catch (const Serialization::CorruptData&) {
@@ -1289,13 +1370,21 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     }
     db.FinishPreload();
     FlushFastStartMetadata();
-    if (shader_writes_finished && db.WaitForWrites()) {
+    if (shader_writes_finished && db.WaitForWrites() &&
+        db.Save(Storage::BlobType::ShaderProfile, catalog_name, std::move(catalog_id))) {
         db.Remove(Storage::BlobType::ShaderProfile, pending_name);
     }
     std::printf("Shader preparation: %u/%u variants and %u/%u pipelines ready in %.2f s\n",
-                translated, num_shaders, built, num_pipelines,
+                u32(slots.size()), num_shaders, built + reused, num_pipelines,
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+    if (reusable) {
+        std::printf("Shader preparation: catalog update, %u existing pipelines reused, %u added\n",
+                    reused, built);
+    }
     ReportPipelineBinaryCache();
+    if (reusable) {
+        StartBackgroundWarmUp();
+    }
     return true;
 }
 

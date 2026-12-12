@@ -835,6 +835,19 @@ static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     pthread_mutex_unlock(&lock);
     return 0;
 }
+static ABI int32_t pad_reset_orientation(int32_t handle) {
+    pthread_mutex_lock(&lock);
+    const int slot=open_slot(handle);
+    if (slot<0) {
+        pthread_mutex_unlock(&lock);
+        return ERR_INVALID_HANDLE;
+    }
+    PadSlot *pad=&slots[slot];
+    memset(&pad->motion,0,sizeof(pad->motion));
+    pad->motion.q[3]=1.0f;
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 static ABI int32_t pad_ok_handle(int32_t handle) { return open_slot(handle)>=0 ? 0 : ERR_INVALID_HANDLE; }
 static ABI int32_t pad_ok_handle_flag(int32_t handle, uint8_t flag) { (void)flag; return pad_ok_handle(handle); }
 
@@ -876,7 +889,7 @@ static const RuntimeExport exports[]={
     {"scePadInit",pad_init}, {"scePadOpen",pad_open}, {"scePadClose",pad_close},
     {"scePadReadState",pad_read_state}, {"scePadRead",pad_read},
     {"scePadGetControllerInformation",pad_info}, {"scePadSetVibration",pad_vibration},
-    {"scePadResetOrientation",pad_ok_handle},
+    {"scePadResetOrientation",pad_reset_orientation},
     {"scePadSetAngularVelocityDeadbandState",pad_ok_handle_flag}, {"scePadSetTiltCorrectionState",pad_ok_handle_flag},
     {"scePadSetMotionSensorState",pad_ok_handle_flag},
 };

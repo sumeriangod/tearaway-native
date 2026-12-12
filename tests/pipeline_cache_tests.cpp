@@ -1051,7 +1051,8 @@ void TestBinaryCacheFallbacksAreUntouched() {
     // (and the pipeline binary keyed from it) is not eligible.
     CHECK(Count(serialization, "Wave64BinaryRevision(info)") == 2);
     CHECK(Pos(serialization, "Wave64BinaryRevision(info)") < Pos(serialization, "ShaderBinaryName"));
-    CHECK(Count(serialization, "LoadShaderSpirv(") == 5);
+    // The catalog merge uses the same SPIR-V compatibility check as the cache readers.
+    CHECK(Count(serialization, "LoadShaderSpirv(") == 6);
     const auto wave64 =
         ReadSource("gpu/shadps4/shader_recompiler/ir/passes/lower_wave64_pass.cpp");
     CHECK(Count(wave64, "shared_memory_scratch_size") >= 1);

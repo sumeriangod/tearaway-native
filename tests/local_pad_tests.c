@@ -74,7 +74,13 @@ static void *user(const char *name) { void *f=(void *)runtime_users_resolve(name
 
 typedef struct { SDL_JoystickID id; SDL_Joystick *joystick; } Virtual;
 
-static Virtual attach_device(const char *name, Uint16 vendor, Uint16 product, bool has_touchpad) {
+static bool SDLCALL enable_virtual_sensors(void *userdata, bool enabled) {
+    (void)userdata;
+    (void)enabled;
+    return true;
+}
+
+static Virtual attach_device(const char *name, Uint16 vendor, Uint16 product, bool has_touchpad, bool has_gyro) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
     desc.type=SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -83,6 +89,10 @@ static Virtual attach_device(const char *name, Uint16 vendor, Uint16 product, bo
     const SDL_VirtualJoystickTouchpadDesc surface={.nfingers=2};
     desc.ntouchpads=has_touchpad ? 1 : 0;
     desc.touchpads=has_touchpad ? &surface : NULL;
+    const SDL_VirtualJoystickSensorDesc gyro={.type=SDL_SENSOR_GYRO,.rate=125.0f};
+    desc.nsensors=has_gyro ? 1 : 0;
+    desc.sensors=has_gyro ? &gyro : NULL;
+    desc.SetSensorsEnabled=has_gyro ? enable_virtual_sensors : NULL;
     desc.vendor_id=vendor;
     desc.product_id=product;
     desc.name=name;
@@ -97,7 +107,7 @@ static Virtual attach_device(const char *name, Uint16 vendor, Uint16 product, bo
 static Virtual attach_pad(int n, bool has_touchpad) {
     char name[32];
     snprintf(name,sizeof(name),"Virtual pad %d",n);
-    return attach_device(name,0x054c,(Uint16)(0x09cc+n),has_touchpad);
+    return attach_device(name,0x054c,(Uint16)(0x09cc+n),has_touchpad,false);
 }
 
 static Virtual attach(int n) { return attach_pad(n,false); }
@@ -126,6 +136,24 @@ static AimSample read_aim(int32_t handle) {
     memcpy(&sample.buttons,data,sizeof(sample.buttons));
     memcpy(sample.orientation,data+12,sizeof(sample.orientation));
     return sample;
+}
+
+static void gyro_reset_test(Virtual device, int32_t handle) {
+    read_aim(handle);
+    const float yaw_rate[3]={0.0f,1.0f,0.0f};
+    CHECK(SDL_SendJoystickVirtualSensorData(device.joystick,SDL_SENSOR_GYRO,SDL_GetTicksNS(),yaw_rate,3));
+    SDL_UpdateJoysticks();
+    SDL_Delay(32);
+    CHECK(read_aim(handle).orientation[1]>0.01f);
+
+    const Handle reset=(Handle)pad("scePadResetOrientation");
+    CHECK(reset(0)==(int32_t)0x80920003);
+    CHECK(reset(handle)==0);
+    const AimSample centered=read_aim(handle);
+    const float identity[4]={0.0f,0.0f,0.0f,1.0f};
+    CHECK(!memcmp(centered.orientation,identity,sizeof(identity)));
+    SDL_Delay(32);
+    CHECK(read_aim(handle).orientation[1]>0.01f);
 }
 
 static void guiding_mouse_tests(int32_t p1, int32_t p2) {
@@ -1251,13 +1279,18 @@ int main(int argc, char **argv) {
     /* Swapping player 1's controller updates the prompt family while other players keep their slots. */
     CHECK(!runtime_pad_player_one_xbox());
     CHECK(SDL_DetachVirtualJoystick(a.id));
-    const Virtual xbox=attach_device("Xbox 360 Controller",0x045e,0x028e,false);
+    const Virtual xbox=attach_device("Xbox 360 Controller",0x045e,0x028e,false,false);
     buttons(p1,NULL);
     CHECK(runtime_pad_player_one_xbox());
     CHECK(SDL_DetachVirtualJoystick(xbox.id));
     buttons(p1,NULL);
     CHECK(!runtime_pad_player_one_xbox());
     SDL_CloseJoystick(xbox.joystick);
+
+    const Virtual gyro=attach_device("Virtual gyro",0x054c,0x09cc,false,true);
+    gyro_reset_test(gyro,p1);
+    CHECK(SDL_DetachVirtualJoystick(gyro.id));
+    SDL_CloseJoystick(gyro.joystick);
 
     SDL_CloseJoystick(a.joystick); SDL_CloseJoystick(b.joystick); SDL_CloseJoystick(d.joystick);
     SDL_CloseJoystick(e.joystick); SDL_CloseJoystick(c2.joystick); SDL_CloseJoystick(c.joystick);

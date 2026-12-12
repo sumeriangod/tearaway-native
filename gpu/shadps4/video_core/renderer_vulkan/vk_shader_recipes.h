@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "common/types.h"
@@ -58,14 +59,17 @@ void Record(const Shader::Info& info, const Shader::RuntimeInfo& runtime,
 void RecordSlot(u64 key, const Shader::StageSpecialization& spec);
 
 struct Catalog {
+    u64 digest{};
     std::vector<std::string> sources;
     std::vector<std::vector<u8>> shaders;
     std::vector<std::vector<u8>> pipelines;
 };
 
+using StageSlots = std::unordered_map<u64, u64>;
+
 void SetGameDirectory(const char* root);
 std::optional<Catalog> LoadCatalog();
-u32 MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
-                       const std::function<void()>& progress);
+StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
+                              bool merge, const std::function<void()>& progress);
 
 } // namespace Vulkan::ShaderRecipes
