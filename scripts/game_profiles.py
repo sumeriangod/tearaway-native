@@ -40,6 +40,13 @@ PROFILES = {
         'region': 'USA',
         'content_id': 'UP9000-CUSA01607_00-TEARAWAYUNFOLDED',
         'versions': {
+            '1.00': {
+                'layers': ({'app_ver': '01.00', 'sfo_version': '01.00', 'update': False},),
+                'eboot_sha256': '08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc',
+                'folder': 'CUSA01607-1.00',
+                'data_files': ('assets.psarc', 'cache.psarc', 'cache.1.psarc', 'custom.psarc',
+                               'sce_module/libSceFace.prx', 'sce_module/libSceHand.prx'),
+            },
             '1.04': {
                 'layers': ({'app_ver': '01.04', 'sfo_version': '01.00', 'update': False},),
                 'eboot_sha256': '295f9516cf039a6e97de7bcf28dbf79148e7019572ed8547108be548bd08a37e',

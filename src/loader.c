@@ -734,8 +734,11 @@ int main(int argc, char **argv) {
         }
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
+        const char *save_title=tearaway_us ? TEARAWAY_US_TITLE_ID : NULL;
+        // Keep the base game's saves separate from the USA 1.04 saves.
+        if (tearaway_us && !strcmp(game_build.version,"1.00")) save_title=build_key;
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
-            runtime_savedata_configure(id,tearaway_us ? TEARAWAY_US_TITLE_ID : NULL);
+            runtime_savedata_configure(id,save_title);
         trophy_runtime_configure(app0, user_dir ? user_dir : "user", known_build ? game_build.title_id : NULL, game_language);
     }
     if (!check_imports) runtime_online_configure(settings_file, user_dir ? user_dir : "user", legacy_scripts ? build_key : NULL);

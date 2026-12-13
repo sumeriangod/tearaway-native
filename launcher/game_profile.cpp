@@ -12,6 +12,10 @@ constexpr PackageLayer kBase100Layers[] = {{"01.00", "01.00", false}};
 // The verified EU complete package reports APP_VER 01.00 and VERSION 01.04.
 constexpr PackageLayer kTearaway104Layers[] = {{"01.00", "01.04", false}};
 constexpr PackageLayer kTearawayUs104Layers[] = {{"01.04", "01.00", false}};
+constexpr const char* kTearawayUs100DataFiles[] = {
+    "assets.psarc", "cache.psarc", "cache.1.psarc", "custom.psarc", "sce_module/libSceFace.prx",
+    "sce_module/libSceHand.prx",
+};
 constexpr const char* kTearawayDataFiles[] = {
     "assets.psarc", "assets.2.psarc", "cache.psarc", "cache.1.psarc", "cache.2.psarc", "cache.1.2.psarc",
     "custom.psarc", "sce_module/libSceFace.prx", "sce_module/libSceHand.prx",
@@ -77,6 +81,19 @@ constexpr GameBuild kGameBuilds[] = {
         {},
         &kTearawayDisplay,
         true, // The 4x MSAA world target and single-sample HUD were verified on this build.
+    },
+    {
+        "CUSA01607",
+        "UP9000-CUSA01607_00-TEARAWAYUNFOLDED",
+        "1.00",
+        "CUSA01607-1.00",
+        "08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc",
+        kTearawayUs100DataFiles,
+        "CUSA01607 1.00",
+        "USA",
+        kBase100Layers,
+        {},
+        nullptr,
     },
     {
         "CUSA01607",
@@ -157,8 +174,9 @@ std::span<const GameBuild> SupportedBuilds() {
 }
 
 std::span<const GameBuild> TearawayBuilds() {
-    static_assert(IsTearawayTitle(kGameBuilds[0].title_id) && IsTearawayTitle(kGameBuilds[1].title_id));
-    return std::span(kGameBuilds).first(2);
+    static_assert(IsTearawayTitle(kGameBuilds[0].title_id) && IsTearawayTitle(kGameBuilds[1].title_id) &&
+                  IsTearawayTitle(kGameBuilds[2].title_id) && !IsTearawayTitle(kGameBuilds[3].title_id));
+    return std::span(kGameBuilds).first(3);
 }
 
 const PackageLayer& FinishedLayer(const GameBuild& build) {

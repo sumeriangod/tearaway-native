@@ -487,7 +487,7 @@ def check_docs():
         check(documented_titles == {title for title, _ in published},
               f'{path} does not describe the published Tearaway profiles')
         for version in {version for _, version in published}:
-            check(f'version {version}' in text or f'Tearaway Unfolded {version}' in text,
+            check(re.search(rf'\b(?:version|Tearaway Unfolded|Europe|USA) {re.escape(version)}\b', text),
                   f'{path} does not state the supported game version {version}')
 
 

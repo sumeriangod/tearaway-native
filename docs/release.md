@@ -59,9 +59,9 @@ RecompLauncher reads the format 1 manifest inside the Windows ZIP, next to `tear
 and Vulkan 1.3 requirements declared in the manifest. [RecompLauncher SDK](https://recomplauncher.com/sdk)
 
 Setup runs `tearaway.exe --tear-prepare --game=<copy>` with `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA`. It accepts a
-complete EU 1.04 PKG or a complete extracted EU (`CUSA00562`) or USA (`CUSA01607`) 1.04 folder. Play runs
+complete EU 1.04 PKG, a complete USA 1.00 base PKG, or complete extracted EU 1.04, USA 1.04, and USA 1.00 folders. Play runs
 `tearaway.exe --tear-skip-launcher` with the same environment. The launcher assigns the data folder, which contains
-`user/tearaway.ini` and `user/savedata`. Display mode, VSync, render resolution, gameplay frame rate and presentation rate write to that INI. Both rates default to 60 FPS. The optional gameplay target of up to 120 FPS is highly experimental and takes effect on the next launch.
+`user/tearaway.ini` and `user/savedata`. Display mode, VSync, render resolution, gameplay frame rate and presentation rate write to that INI. Both rates default to 60 FPS. On 1.04, the optional gameplay target of up to 120 FPS is highly experimental and takes effect on the next launch.
 
 For validation, save the [format 1 schema](https://github.com/elripalda/RecompLauncher/blob/main/docs/recomplauncher.schema.json)
 to `cache\recomplauncher\recomplauncher.schema.json` or set `ALN_RECOMPLAUNCHER_SCHEMA` to its path. Run

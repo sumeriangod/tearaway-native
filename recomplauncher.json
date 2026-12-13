@@ -5,7 +5,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Tearaway Unfolded PS4 1.04 (EU CUSA00562 full package or folder, USA CUSA01607 extracted folder)",
+      "label": "Tearaway Unfolded PS4 (EU CUSA00562 1.04 PKG/folder, USA CUSA01607 1.04 folder or 1.00 PKG/folder)",
       "role": "game",
       "formats": [
         { "type": "file", "extensions": ["pkg"] },

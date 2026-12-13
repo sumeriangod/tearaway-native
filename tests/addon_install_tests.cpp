@@ -1462,8 +1462,9 @@ void TestSupportedBuildParity(const fs::path& scratch) {
         size_t expected_runtime_active;
         const char* expected_card_detail;
     };
-    constexpr std::array<BuildDlcPolicy, 5> kExpectedPolicies = {{
+    constexpr std::array<BuildDlcPolicy, 6> kExpectedPolicies = {{
         {"CUSA00562-1.04", "CUSA00562", "1.04", true, true, 3, "3 of 3 installed"},
+        {"CUSA01607-1.00", "CUSA01607", "1.00", true, false, 0, "DLC requires Tearaway Unfolded 1.04"},
         {"CUSA01607-1.04", "CUSA01607", "1.04", true, true, 3, "3 of 3 installed"},
         {"CUSA00062-1.00", "CUSA00062", "1.00", true, false, 0, "DLC requires game update 1.06"},
         {"CUSA00062-1.06", "CUSA00062", "1.06", true, true, 18, "18 of 18 installed"},

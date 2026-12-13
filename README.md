@@ -4,14 +4,13 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 <p align="center"><a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
-The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded 1.04.
+The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.1
+## What's new in v0.2.2
 
-- **Gyro recentering.** The game's controller reset now resets the orientation used for motion aiming.
-- **Fewer shader stalls at the Monoliths.** The shader catalog adds 8 variants and 27 Vulkan pipelines for effects including the Guiding Light. The first launch after updating prepares missing entries and keeps the existing compatible shader cache. This works with both supported 1.04 copies.
+- **Experimental support for USA 1.00.** Install the base game (`CUSA01607`) from a complete PKG or extracted folder. This profile runs at 1080p in 16:9 with a 60 FPS gameplay target and uses its own save folder.
 
-[Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+[Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -25,8 +24,9 @@ You need Windows 10 version 1903 or later, an x64 CPU with AVX and LZCNT, and a 
 | --- | --- |
 | Europe 1.04 (CUSA00562) | Complete PKG or complete extracted game folder |
 | USA 1.04 (CUSA01607) | Complete extracted game folder |
+| USA 1.00 (CUSA01607, experimental) | Base game PKG or complete extracted game folder |
 
-An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With both versions installed, select the active one on the **Play** page. [Supported copies](docs/GAME_BUILDS.md)
+An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With multiple versions installed, select the active one on the **Play** page. The USA 1.00 profile runs at 1080p in 16:9 with the original 60 FPS gameplay target. [Supported copies](docs/GAME_BUILDS.md)
 
 The ZIP includes `recomplauncher.json`. RecompLauncher accepts the same inputs and keeps setup files, settings, and saves in its assigned data folder. [RecompLauncher integration](docs/release.md#recomplauncher)
 
@@ -66,9 +66,9 @@ In `tearaway.ini`, `upscaler` uses `fsr3` for FSR 3.1 and `dlss`, `dlss_balanced
 
 ## Saves, language, and add-ons
 
-- The EU and USA releases use `CUSA00562` and `CUSA01607` save folders in the selected profile. **About → Save backups** can back up or restore `savedata` while the game is closed. Restoring first backs up the current saves.
+- EU 1.04, USA 1.04, and USA 1.00 use the `CUSA00562`, `CUSA01607`, and `CUSA01607-1.00` save folders respectively. **About → Save backups** can back up or restore `savedata` while the game is closed. Restoring first backs up the current saves.
 - Choose the language under **Gameplay → Game language**. The USA release keeps its own language setting and offers US English, Canadian French, Latin American Spanish, and Brazilian Portuguese.
-- The **DLC** page imports the three extracted CUSA01607 add-ons for the active version. Add-ons load on the next game launch. [Importing add-ons](docs/DLC.md)
+- The **DLC** page imports the three extracted CUSA01607 add-ons for the active 1.04 build. Add-ons load on the next game launch. [Importing add-ons](docs/DLC.md)
 - **Trophies** shows the 35 trophies shared by both releases. The catalog follows the game language in Italian or English, with English as the fallback. Unlocks are shown in-game and recorded locally. A trophy key is optional and lets the launcher read the original text from the game's package.
 
 ## Troubleshooting

@@ -86,13 +86,15 @@ const GameBuild& Build(std::string_view folder, std::span<const GameBuild> build
 
 void TestProfile() {
     const auto builds = SupportedBuilds();
-    CHECK(builds.size() == 5);
+    CHECK(builds.size() == 6);
     const GameBuild& tearaway = Build("CUSA00562-1.04");
+    const GameBuild& tearaway_us_base = Build("CUSA01607-1.00");
     const GameBuild& tearaway_us = Build("CUSA01607-1.04");
     const GameBuild& eu100 = Build("CUSA00062-1.00");
     const GameBuild& eu106 = Build("CUSA00062-1.06");
     const GameBuild& kr100 = Build("CUSA04430-1.00");
-    CHECK(TearawayBuilds().size() == 2 && &TearawayBuilds().front() == &tearaway &&
+    CHECK(TearawayBuilds().size() == 3 && &TearawayBuilds().front() == &tearaway &&
+          &TearawayBuilds()[1] == &tearaway_us_base &&
           &TearawayBuilds().back() == &tearaway_us);
     CHECK(tearaway.tearaway_display != nullptr);
     for (const auto& resolution : aln_resolutions) {
@@ -100,6 +102,7 @@ void TestProfile() {
         const bool offered = key == "native" || key == "1440p" || key == "4K";
         CHECK((RenderResolutionName(&tearaway, resolution) != nullptr) == offered);
         CHECK((RenderResolutionName(&tearaway_us, resolution) != nullptr) == offered);
+        CHECK((RenderResolutionName(&tearaway_us_base, resolution) != nullptr) == (key == "native"));
         CHECK(RenderResolutionName(&eu106, resolution) && RenderResolutionName(&eu100, resolution) &&
               RenderResolutionName(&kr100, resolution));
     }
@@ -109,6 +112,10 @@ void TestProfile() {
     CHECK(BuildMetadataText(tearaway) == "APP_VER 1.00 \xC2\xB7 VERSION 1.04");
     const std::string complete = PackageSfo(tearaway.title_id, tearaway.content_id, "gd", "01.00", "01.04");
     CHECK(CheckPackageIdentity(complete, TearawayBuilds()).build == &tearaway);
+    const std::string us_base = PackageSfo(tearaway_us_base.title_id, tearaway_us_base.content_id, "gd", "01.00", "01.00");
+    CHECK(CheckPackageIdentity(us_base, TearawayBuilds()).build == &tearaway_us_base);
+    CHECK(CheckSfoIdentity(us_base, TearawayBuilds()).build == &tearaway_us_base);
+    CHECK(!SupportsAspectRatio(&tearaway_us_base, aln_aspect_ratios[aln_aspect_index("21:9")]));
     const std::string extracted_update = PackageSfo(tearaway_us.title_id, tearaway_us.content_id, "gp", "01.04", "01.00");
     CHECK(CheckSfoIdentity(extracted_update, TearawayBuilds()).build == &tearaway_us);
     CHECK(CheckPackageIdentity(extracted_update, TearawayBuilds()).state != GameFileState::kValid);
@@ -132,7 +139,7 @@ void TestProfile() {
     CHECK(eu106.frame_rate->offset != eu100.frame_rate->offset);
     CHECK(eu106.resolution_sites[2].offset != eu100.resolution_sites[2].offset);
     CHECK(eu100.frame_rate != nullptr && kr100.frame_rate != nullptr);
-    CHECK(SupportedBuildsText() == "CUSA00562 1.04 \xC2\xB7 EUR and CUSA01607 1.04 \xC2\xB7 USA");
+    CHECK(SupportedBuildsText() == "CUSA00562 1.04 \xC2\xB7 EUR, CUSA01607 1.00 \xC2\xB7 USA and CUSA01607 1.04 \xC2\xB7 USA");
     CHECK(BuildDisplayName(kr100) == "CUSA04430 1.00 \xC2\xB7 ASIA/KR");
     CHECK(SupportedBuildsText().find("CUSA04181") == std::string::npos);
     // Only 1.06 has a complete package, and it carries no executable of its own: the build's eboot.bin is the proof.

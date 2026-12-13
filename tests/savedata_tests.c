@@ -311,6 +311,15 @@ static void test_regional_title_alias(void) {
         CHECK(0 && "USA save mount with the EU title in the request");
     }
 
+    runtime_savedata_configure("CUSA00562", "CUSA01607-1.00");
+    CHECK(mount_save("regional", MODE_RDONLY, &result) == ERR_NOT_FOUND);
+    if (save_mount(&request, &result) == 0) {
+        guest_write(result.point.data, "USA 1.00");
+        CHECK(save_umount(&result.point) == 0);
+    } else {
+        CHECK(0 && "USA 1.00 save mount with the EU title in the request");
+    }
+
     char path[700], text[64];
     snprintf(path, sizeof(path), "%s/savedata/1/CUSA00562/regional/savedata.dat", user_a);
     read_text(path, text, sizeof(text));
@@ -318,6 +327,9 @@ static void test_regional_title_alias(void) {
     snprintf(path, sizeof(path), "%s/savedata/1/CUSA01607/regional/savedata.dat", user_a);
     read_text(path, text, sizeof(text));
     CHECK(!strcmp(text, "USA"));
+    snprintf(path, sizeof(path), "%s/savedata/1/CUSA01607-1.00/regional/savedata.dat", user_a);
+    read_text(path, text, sizeof(text));
+    CHECK(!strcmp(text, "USA 1.00"));
     use_profile(user_a);
 }
 
