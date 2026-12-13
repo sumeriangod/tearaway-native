@@ -30,17 +30,26 @@ extern "C" int runtime_memory_is_mapped(uintptr_t address, uint64_t size);
 asm(".section .rdata,\"dr\"\n"
 #else
 asm(".section .rodata\n"
-    ".hidden tearaway_shader_catalog\n"
-    ".hidden tearaway_shader_catalog_end\n"
+    ".hidden tearaway_shader_catalog_100\n"
+    ".hidden tearaway_shader_catalog_100_end\n"
+    ".hidden tearaway_shader_catalog_104\n"
+    ".hidden tearaway_shader_catalog_104_end\n"
 #endif
-    ".global tearaway_shader_catalog\n"
-    "tearaway_shader_catalog:\n"
-    ".incbin \"" TEARAWAY_SHADER_CATALOG "\"\n"
-    ".global tearaway_shader_catalog_end\n"
-    "tearaway_shader_catalog_end:\n"
+    ".global tearaway_shader_catalog_100\n"
+    "tearaway_shader_catalog_100:\n"
+    ".incbin \"" TEARAWAY_SHADER_CATALOG_100 "\"\n"
+    ".global tearaway_shader_catalog_100_end\n"
+    "tearaway_shader_catalog_100_end:\n"
+    ".global tearaway_shader_catalog_104\n"
+    "tearaway_shader_catalog_104:\n"
+    ".incbin \"" TEARAWAY_SHADER_CATALOG_104 "\"\n"
+    ".global tearaway_shader_catalog_104_end\n"
+    "tearaway_shader_catalog_104_end:\n"
     ".text\n");
-extern "C" const u8 tearaway_shader_catalog[];
-extern "C" const u8 tearaway_shader_catalog_end[];
+extern "C" const u8 tearaway_shader_catalog_100[];
+extern "C" const u8 tearaway_shader_catalog_100_end[];
+extern "C" const u8 tearaway_shader_catalog_104[];
+extern "C" const u8 tearaway_shader_catalog_104_end[];
 
 namespace Vulkan::ShaderRecipes {
 namespace {
@@ -116,8 +125,8 @@ bool IsGameShaderFile(std::string_view name) {
 
 class GameShaders {
 public:
-    explicit GameShaders(const std::vector<std::string>& sources)
-        : names{sources}, files(sources.size()) {}
+    explicit GameShaders(const Catalog& catalog)
+        : names{catalog.sources}, elf_offset_delta{catalog.elf_offset_delta}, files(names.size()) {}
 
     std::vector<u32> Read(const CodeLocation& ref) {
         if (!ref.identity.size) {
@@ -142,8 +151,8 @@ public:
         static constexpr std::array<u8, 4> elf_magic{0x7f, 'E', 'L', 'F'};
         const bool flat_eboot = names[ref.file] == "eboot.bin" && bytes->size() >= elf_magic.size() &&
                                 std::equal(elf_magic.begin(), elf_magic.end(), bytes->begin());
-        const size_t offset = flat_eboot && ref.offset >= EbootElfOffsetDelta ? ref.offset - EbootElfOffsetDelta
-                                                                            : ref.offset;
+        const size_t offset = flat_eboot && ref.offset >= elf_offset_delta
+                                  ? ref.offset - elf_offset_delta : ref.offset;
         if (offset > bytes->size() || ref.identity.size > bytes->size() - offset) {
             return {};
         }
@@ -158,6 +167,7 @@ public:
 
 private:
     const std::vector<std::string>& names;
+    const size_t elf_offset_delta;
     std::vector<std::optional<std::vector<u8>>> files;
 };
 
@@ -375,24 +385,26 @@ void SetGameDirectory(const char* root) {
     }
 }
 
-std::optional<Catalog> LoadCatalog() {
-    if (game_directory.empty() || Recording()) {
+std::optional<Catalog> LoadCatalog(std::string_view version) {
+    if (game_directory.empty() || Recording() || (version != "1.00" && version != "1.04")) {
         return std::nullopt;
     }
+    const bool updated = version == "1.04";
+    const auto* begin = updated ? tearaway_shader_catalog_104 : tearaway_shader_catalog_100;
+    const auto* end = updated ? tearaway_shader_catalog_104_end : tearaway_shader_catalog_100_end;
     try {
-        const auto size = reinterpret_cast<std::uintptr_t>(tearaway_shader_catalog_end) -
-                          reinterpret_cast<std::uintptr_t>(tearaway_shader_catalog);
+        const auto size = reinterpret_cast<std::uintptr_t>(end) - reinterpret_cast<std::uintptr_t>(begin);
         u32 expanded_size{};
         if (size <= sizeof(expanded_size)) {
             throw Serialization::CorruptData{};
         }
-        std::memcpy(&expanded_size, tearaway_shader_catalog, sizeof(expanded_size));
+        std::memcpy(&expanded_size, begin, sizeof(expanded_size));
         if (expanded_size > MaxCatalogSize) {
             throw Serialization::CorruptData{};
         }
         std::vector<u8> bytes(expanded_size);
         mz_ulong expanded = expanded_size;
-        const auto compressed = tearaway_shader_catalog + sizeof(expanded_size);
+        const auto compressed = begin + sizeof(expanded_size);
         if (mz_uncompress(bytes.data(), &expanded, compressed, size - sizeof(expanded_size)) !=
                 MZ_OK ||
             expanded != expanded_size) {
@@ -403,13 +415,13 @@ std::optional<Catalog> LoadCatalog() {
         Serialization::Archive archive{std::move(bytes)};
         Serialization::Reader reader{archive};
         std::array<char, 4> magic{};
-        u32 version{}, num_sources{}, num_shaders{}, num_pipelines{};
+        u32 format_version{}, num_sources{}, num_shaders{}, num_pipelines{};
         reader.Read(magic.data(), magic.size());
-        reader.Read(version);
+        reader.Read(format_version);
         reader.Read(num_sources);
         reader.Read(num_shaders);
         reader.Read(num_pipelines);
-        if (magic != std::array{'T', 'W', 'S', 'R'} || version != CatalogVersion ||
+        if (magic != std::array{'T', 'W', 'S', 'R'} || format_version != CatalogVersion ||
             !num_sources || !num_shaders || !num_pipelines ||
             u64{num_sources} + num_shaders + num_pipelines > archive.Remaining() / sizeof(u32)) {
             throw Serialization::CorruptData{};
@@ -417,6 +429,7 @@ std::optional<Catalog> LoadCatalog() {
 
         Catalog catalog;
         catalog.digest = digest;
+        catalog.elf_offset_delta = updated ? EbootElfOffsetDelta : 0;
         for (u32 i = 0; i < num_sources; ++i) {
             auto& name = catalog.sources.emplace_back();
             reader.Read(name);
@@ -446,7 +459,7 @@ std::optional<Catalog> LoadCatalog() {
 
 StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
                               bool merge, const std::function<void()>& progress) {
-    GameShaders game{catalog.sources};
+    GameShaders game{catalog};
     std::unordered_map<u64, Shader::Info> program_templates;
     std::unordered_set<u64> assigned;
     StageSlots slots;

@@ -121,36 +121,65 @@ static ABI void xbox_outline(GuestRegs *regs) {
     regs->skip = 1;
 }
 
-/* EU 1.04. Change the outline cache key for the visible glyph while retaining the original advance.
- * The text builder asks for the new glyph before handing the line to the renderer. */
-static const GuestImageId image_id = {0xf4c050, 0x628450};
-static const GuestHook hooks[] = {
-    {"text builder", 0x54e110, 6, {0x55,0x48,0x89,0xe5,0x41,0x57}, begin_text},
-    {"prepare glyph", 0x54e29b, 5, {0x89,0xc1,0x83,0xc9,0x20}, select_glyph},
-    {"draw glyph", 0x54d84a, 8, {0x44,0x0f,0xb7,0xf0,0x41,0x83,0xfe,0x20}, select_glyph},
-    {"advance width", 0x23d490, 7, {0x48,0x8b,0x07,0xc5,0xf8,0x57,0xc0}, original_advance},
-    {"build outline", 0x54d402, 5, {0xe8,0x19,0x00,0xcf,0xff}, xbox_outline},
+enum { HOOK_COUNT = 5 };
+typedef struct {
+    GuestImageId image;
+    uint32_t decoder;
+    uint8_t decoder_start[20];
+    GuestHook hooks[HOOK_COUNT];
+} PadPromptSites;
+
+/* Each version shares the same text renderer between EU and USA. Prepare and draw use the Xbox
+ * outline cache key, while the advance hook keeps the original character spacing. */
+static const PadPromptSites sites[] = {
+    {
+        {0xf5c050, 0x636650}, 0x242eb0,
+        {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x81,0xec,0xb8,0x00,0x00,0x00},
+        {
+            {"text builder", 0x55cd90, 6, {0x55,0x48,0x89,0xe5,0x41,0x57}, begin_text},
+            {"prepare glyph", 0x55cf4b, 5, {0x89,0xc1,0x83,0xc9,0x20}, select_glyph},
+            {"draw glyph", 0x55c50a, 8, {0x66,0x41,0x89,0xc6,0x41,0x0f,0xb7,0xc6}, select_glyph},
+            {"advance width", 0x243440, 7, {0x48,0x8b,0x07,0xc5,0xf8,0x57,0xc0}, original_advance},
+            {"build outline", 0x55c098, 5, {0xe8,0x33,0x73,0xce,0xff}, xbox_outline},
+        },
+    },
+    {
+        {0xf4c050, 0x628450}, 0x23cea0,
+        {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x48,0x81,0xec,0xd8,0x00,0x00,0x00},
+        {
+            {"text builder", 0x54e110, 6, {0x55,0x48,0x89,0xe5,0x41,0x57}, begin_text},
+            {"prepare glyph", 0x54e29b, 5, {0x89,0xc1,0x83,0xc9,0x20}, select_glyph},
+            {"draw glyph", 0x54d84a, 8, {0x44,0x0f,0xb7,0xf0,0x41,0x83,0xfe,0x20}, select_glyph},
+            {"advance width", 0x23d490, 7, {0x48,0x8b,0x07,0xc5,0xf8,0x57,0xc0}, original_advance},
+            {"build outline", 0x54d402, 5, {0xe8,0x19,0x00,0xcf,0xff}, xbox_outline},
+        },
+    },
 };
-enum { HOOK_COUNT = sizeof(hooks)/sizeof(*hooks), DECODE_OUTLINE = 0x23cea0 };
+
+static const PadPromptSites *find_sites(uint64_t size, uint64_t entry) {
+    for (size_t i = 0; i < sizeof(sites)/sizeof(*sites); ++i) {
+        if (sites[i].image.size == size && sites[i].image.entry == entry) return &sites[i];
+    }
+    return NULL;
+}
 
 size_t tearaway_pad_prompts_stub_bytes(void) { return HOOK_COUNT * guest_hook_stub_size(); }
 
 void tearaway_pad_prompts_install(uint8_t *image, uint64_t size, uint64_t entry,
                                   uint8_t *stubs, size_t stub_bytes, TearawayPadPromptStyle style) {
-    static const uint8_t decoder_start[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56};
-    if (size != image_id.size || entry != image_id.entry ||
-        memcmp(image + DECODE_OUTLINE, decoder_start, sizeof(decoder_start))) {
+    const PadPromptSites *build = find_sites(size, entry);
+    if (!build || memcmp(image + build->decoder, build->decoder_start, sizeof(build->decoder_start))) {
         puts("Controller prompts: unsupported text renderer");
         return;
     }
     size_t bad;
-    const GuestHookStatus status = guest_hooks_install(image, size, entry, &image_id, hooks, HOOK_COUNT,
+    const GuestHookStatus status = guest_hooks_install(image, size, entry, &build->image, build->hooks, HOOK_COUNT,
                                                         stubs, stub_bytes, &bad);
     if (status != GUEST_HOOK_OK) {
-        printf("Controller prompts: %s (%s)\n", guest_hook_status_text(status), hooks[bad].name);
+        printf("Controller prompts: %s (%s)\n", guest_hook_status_text(status), build->hooks[bad].name);
         return;
     }
-    decode_outline = (DecodeOutline)(image + DECODE_OUTLINE);
+    decode_outline = (DecodeOutline)(image + build->decoder);
     prompt_style = style;
     const char *name = "Auto";
     if (style == TEARAWAY_PAD_PROMPTS_XBOX) name = "Xbox";

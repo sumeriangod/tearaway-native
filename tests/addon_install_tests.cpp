@@ -1412,6 +1412,16 @@ void TestTearawayDlcImport(const fs::path& scratch) {
 
     const DlcPageView before = BuildDlcPageView(GameFileState::kMissing, nullptr, roots, kTearawayDlcTitleId);
     CHECK(before.rows.size() == 3 && before.import_extracted && !before.can_install);
+    const GameBuild* eu_base = FindBuild("CUSA00562-1.00");
+    const DlcPageView base_view = BuildDlcPageView(GameFileState::kValid, eu_base, roots, kTearawayDlcTitleId);
+    CHECK(base_view.can_install && base_view.card_detail == "0 of 2 compatible packs installed");
+    const auto unavailable = std::ranges::find_if(base_view.rows, [](const DlcRowView& row) {
+        return std::string_view(row.profile->label) == "HOLIDAYPACK00000";
+    });
+    CHECK(unavailable != base_view.rows.end());
+    if (unavailable != base_view.rows.end()) {
+        CHECK(!unavailable->CanRemove() && std::string_view(unavailable->StateLabel()) == "Requires 1.04");
+    }
     CHECK(InstallAddon(source / catalog.front().label, roots, kDlcTitleId).status == InstallStatus::kNotPackage);
 
     InstallHooks cancel;
@@ -1434,15 +1444,38 @@ void TestTearawayDlcImport(const fs::path& scratch) {
     const DlcBatchResult usa = InstallAddonsFromFolder(selected, roots, kTearawayDlcSourceTitleId);
     CHECK(usa.total == 3 && usa.installed == 3 && usa.failed == 0);
     CHECK(InstalledAddons(roots, kTearawayDlcSourceTitleId).size() == 3);
+
+    const DlcProfile& holiday = catalog.front();
+    const std::string eu_content_id = "EP9000-CUSA00562_00-" + std::string(holiday.label);
+    const std::string eu_sfo = Sfo({{"CATEGORY", "ac"},
+                                    {"TITLE_ID", kTearawayDlcTitleId},
+                                    {"CONTENT_ID", eu_content_id}});
+    const fs::path eu_source = base / "DLC-EU";
+    const fs::path eu_holiday = eu_source / kTearawayDlcTitleId / holiday.label;
+    Write(eu_holiday / "sce_sys" / "param.sfo", eu_sfo);
+    CHECK(InstallAddon(eu_holiday, roots, kTearawayDlcTitleId).status == InstallStatus::kUpToDate);
+    CHECK(InstallAddon(eu_holiday, roots, kTearawayDlcSourceTitleId).status == InstallStatus::kUnsupportedDlc);
     CHECK(RemoveAllAddons(roots, kTearawayDlcTitleId).removed == 3);
     CHECK(InstalledAddons(roots, kTearawayDlcSourceTitleId).size() == 3);
     CHECK(fs::exists(source / catalog.front().label / "sce_sys" / "icon0.png"));
 
-    const DlcProfile& holiday = catalog.front();
+    WriteSfoOnlyPackage(eu_source / "base.pkg", "EP9000-CUSA00562_00-TEARAWAYUNFOLDED",
+                        Sfo({{"CATEGORY", "gd"}, {"TITLE_ID", kTearawayDlcTitleId}}));
+    const DlcBatchResult eu = InstallAddonsFromFolder(eu_source, roots, kTearawayDlcTitleId);
+    CHECK(eu.total == 1 && eu.installed == 1 && eu.failed == 0 && eu.unknown == 0);
+    const auto eu_installed = InstalledAddons(roots, kTearawayDlcTitleId);
+    CHECK(eu_installed.size() == 1 && eu_installed.front().content_id == eu_content_id);
+    const GameBuild* eu_build = FindBuild("CUSA00562-1.04");
+    const DlcPageView eu_view = BuildDlcPageView(GameFileState::kValid, eu_build, roots, kTearawayDlcTitleId);
+    CHECK(eu_view.installed_count == 1 && eu_view.total_count == 3);
+    CHECK(RemoveAddon(roots, kTearawayDlcTitleId, holiday.label).ok());
+
     const fs::path package = base / "holiday.pkg";
     WriteSfoOnlyPackage(package, holiday.content_id,
                         ReadFile(source / holiday.label / "sce_sys" / "param.sfo"));
     // The metadata-only test fixture has the correct identity but no extractable package payload.
+    CHECK(InstallAddon(package, roots, kTearawayDlcTitleId).status == InstallStatus::kUnsupportedPackage);
+    WriteSfoOnlyPackage(package, eu_content_id, eu_sfo);
     CHECK(InstallAddon(package, roots, kTearawayDlcTitleId).status == InstallStatus::kUnsupportedPackage);
 
     const fs::path wrong = base / "wrong-region";
@@ -1462,9 +1495,10 @@ void TestSupportedBuildParity(const fs::path& scratch) {
         size_t expected_runtime_active;
         const char* expected_card_detail;
     };
-    constexpr std::array<BuildDlcPolicy, 6> kExpectedPolicies = {{
+    constexpr std::array<BuildDlcPolicy, 7> kExpectedPolicies = {{
         {"CUSA00562-1.04", "CUSA00562", "1.04", true, true, 3, "3 of 3 installed"},
-        {"CUSA01607-1.00", "CUSA01607", "1.00", true, false, 0, "DLC requires Tearaway Unfolded 1.04"},
+        {"CUSA00562-1.00", "CUSA00562", "1.00", true, true, 2, "2 of 2 compatible packs installed"},
+        {"CUSA01607-1.00", "CUSA01607", "1.00", true, true, 2, "2 of 2 compatible packs installed"},
         {"CUSA01607-1.04", "CUSA01607", "1.04", true, true, 3, "3 of 3 installed"},
         {"CUSA00062-1.00", "CUSA00062", "1.00", true, false, 0, "DLC requires game update 1.06"},
         {"CUSA00062-1.06", "CUSA00062", "1.06", true, true, 18, "18 of 18 installed"},
@@ -1511,9 +1545,13 @@ void TestSupportedBuildParity(const fs::path& scratch) {
         CHECK_MSG(view.active_in_runtime == policy->activates_dlc, tag + ": view.active_in_runtime mismatch");
         CHECK_MSG(view.card_detail == policy->expected_card_detail,
                   tag + ": card_detail was '" + view.card_detail + "', expected '" + policy->expected_card_detail + "'");
+        const bool tearaway_base = IsTearawayTitle(build.title_id) && std::string_view(build.version) == "1.00";
         for (const DlcRowView& row : view.rows) {
             if (row.profile && row.profile->bundle) {
                 CHECK_MSG(row.state == DlcItemState::kNotUsed, tag + ": bundle row " + row.display_name + " must be Not used");
+            } else if (tearaway_base && row.profile && std::string_view(row.profile->label) == "HOLIDAYPACK00000") {
+                CHECK_MSG(row.state == DlcItemState::kInactive && row.CanRemove(), tag + ": Holidays must remain inactive");
+                CHECK_MSG(std::string_view(row.StateLabel()) == "Requires 1.04", tag + ": Holidays update notice missing");
             } else if (policy->activates_dlc) {
                 CHECK_MSG(row.state == DlcItemState::kInstalled, tag + ": row " + row.display_name + " must be Installed");
             } else {
@@ -1543,6 +1581,12 @@ void TestSupportedBuildParity(const fs::path& scratch) {
         CHECK_MSG(registered_addons.size() == policy->expected_runtime_active,
                   tag + ": runtime registered " + std::to_string(registered_addons.size()) + " add-ons, expected " +
                       std::to_string(policy->expected_runtime_active));
+        if (tearaway_base) {
+            const std::vector<std::string> expected = {"POPUPPACK0000000", "TORNAWAYPACK0000"};
+            CHECK_MSG(registered_addons == expected, tag + ": only Pop-Up and Torn-Away may activate");
+            CHECK_MSG(!log_lines.empty() && log_lines.back().ends_with("[HOLIDAYPACK00000] (requires 1.04)"),
+                      tag + ": startup log must explain the inactive Holidays pack");
+        }
         CHECK_MSG(!log_lines.empty(), tag + ": startup DLC log was empty");
         if (policy->has_catalog_dlc) {
             const size_t catalog_size = DlcCatalog(build.title_id).size();
@@ -1562,6 +1606,8 @@ void TestSupportedBuildParity(const fs::path& scratch) {
     CHECK_MSG(!BuildSupportsDlc("CUSA99999", "1.06"), "unknown title CUSA99999 1.06 must not support EU DLC");
     CHECK_MSG(!BuildSupportsDlc("CUSA00062", "1.07"), "unknown version CUSA00062 1.07 must not default to compatible");
     CHECK_MSG(!BuildSupportsDlc("CUSA04430", "1.06"), "unknown version CUSA04430 1.06 must not support EU DLC");
+    CHECK(!BuildSupportsDlc("CUSA00562", "1.03"));
+    CHECK(!BuildSupportsDlc("CUSA01607", "1.03"));
 }
 
 void TestLanguageParity(const fs::path& scratch) {

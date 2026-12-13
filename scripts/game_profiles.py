@@ -13,6 +13,8 @@ ENTRY = 'eboot.bin'
 MODULES = ('libc.prx', 'libSceFios2.prx')
 # What the loader needs; the game data is only unpacked with --scope full.
 CORE_PATTERNS = ('eboot.bin', 'sce_module/*', 'sce_sys/*', '*.plt')
+TEARAWAY_100_DATA_FILES = ('assets.psarc', 'cache.psarc', 'cache.1.psarc', 'custom.psarc',
+                          'sce_module/libSceFace.prx', 'sce_module/libSceHand.prx')
 TEARAWAY_DATA_FILES = ('assets.psarc', 'assets.2.psarc', 'cache.psarc', 'cache.1.psarc', 'cache.2.psarc',
                        'cache.1.2.psarc', 'custom.psarc', 'sce_module/libSceFace.prx', 'sce_module/libSceHand.prx')
 TEARAWAY_MODULES = MODULES + ('libSceFace.prx', 'libSceHand.prx')
@@ -29,6 +31,12 @@ PROFILES = {
                 'folder': 'CUSA00562-1.04',
                 'data_files': TEARAWAY_DATA_FILES,
             },
+            '1.00': {
+                'layers': ({'app_ver': '01.00', 'sfo_version': '01.00', 'update': False},),
+                'eboot_sha256': '08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc',
+                'folder': 'CUSA00562-1.00',
+                'data_files': TEARAWAY_100_DATA_FILES,
+            },
         },
         'entry': ENTRY,
         'extra_executables': (),
@@ -44,8 +52,7 @@ PROFILES = {
                 'layers': ({'app_ver': '01.00', 'sfo_version': '01.00', 'update': False},),
                 'eboot_sha256': '08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc',
                 'folder': 'CUSA01607-1.00',
-                'data_files': ('assets.psarc', 'cache.psarc', 'cache.1.psarc', 'custom.psarc',
-                               'sce_module/libSceFace.prx', 'sce_module/libSceHand.prx'),
+                'data_files': TEARAWAY_100_DATA_FILES,
             },
             '1.04': {
                 'layers': ({'app_ver': '01.04', 'sfo_version': '01.00', 'update': False},),

@@ -192,18 +192,17 @@ std::string UnknownReason(const Package& pkg, std::string_view title_id) {
     if (category != "ac") {
         return "Package CATEGORY is not ac";
     }
-    if (sfo_title != (IsTearawayTitle(title_id) ? kTearawayDlcSourceTitleId : title_id)) {
-        return IsTearawayTitle(title_id) ? "Package TITLE_ID is not CUSA01607"
-                                             : "Package TITLE_ID does not match active title";
+    if (!TitleHasCatalogDlc(title_id)) {
+        return "Active title has no supported DLC catalog";
+    }
+    const std::string_view expected_prefix = ExpectedDlcContentPrefix(title_id, sfo_title);
+    if (expected_prefix.empty()) {
+        return "Package TITLE_ID is not supported for the active title";
     }
     if (!pkg.content_id().empty() && pkg.content_id() != sfo_cid) {
         return "Package header CONTENT_ID differs from param.sfo CONTENT_ID";
     }
-    const std::string_view expected_prefix = ExpectedDlcContentPrefix(title_id);
-    if (expected_prefix.empty()) {
-        return "Active title has no supported DLC catalog";
-    }
-    if (sfo_cid.size() != 36 || std::string_view(sfo_cid).substr(0, expected_prefix.size()) != expected_prefix) {
+    if (sfo_cid.size() != 36 || !sfo_cid.starts_with(expected_prefix)) {
         return "Package publisher/content prefix does not match supported catalog";
     }
     if (!IsSafeEntitlementLabel(std::string_view(sfo_cid).substr(20))) {
@@ -238,18 +237,12 @@ std::string PeekFriendlyName(const fs::path& file, std::string_view title_id) {
     return Utf8(file.filename());
 }
 
-bool ValidateInstalledAddonDir(const fs::path& dir, std::string_view title_id, Addon& addon,
-                               const DlcProfile* expected_profile) {
+bool ValidateInstalledAddonDir(const fs::path& dir, std::string_view title_id, Addon& addon) {
     if (!PlainDirectory(dir) || !PlainDirectory(dir / "sce_sys")) {
         return false;
     }
     const std::string sfo = ReadSmall(dir / "sce_sys" / "param.sfo");
-    if (expected_profile) {
-        if (!CatalogAddonIdentity(sfo, title_id, addon) || addon.content_id != expected_profile->content_id ||
-            addon.label != expected_profile->label) {
-            return false;
-        }
-    } else if (!CatalogAddonIdentity(sfo, title_id, addon)) {
+    if (!CatalogAddonIdentity(sfo, title_id, addon)) {
         return false;
     }
     if (dir.filename() != addon.label || ReadSmall(dir / kMarker) != addon.content_id + "\n") {
@@ -385,12 +378,13 @@ bool AddonIdentity(const std::string& sfo, std::string_view title_id, Addon& add
 }
 
 bool CatalogAddonIdentity(const std::string& sfo, std::string_view title_id, Addon& addon) {
-    const DlcProfile* profile = FindDlcByContentId(SfoString(sfo, "CONTENT_ID"), title_id);
+    const std::string content_id = SfoString(sfo, "CONTENT_ID");
+    const DlcProfile* profile = FindDlcByContentId(content_id, title_id);
     if (!profile || SfoString(sfo, "CATEGORY") != "ac" ||
-        SfoString(sfo, "TITLE_ID") != std::string_view(profile->content_id).substr(7, 9)) {
+        SfoString(sfo, "TITLE_ID") != std::string_view(content_id).substr(7, 9)) {
         return false;
     }
-    addon.content_id = profile->content_id;
+    addon.content_id = content_id;
     addon.label = profile->label;
     addon.title = SfoString(sfo, "TITLE");
     addon.friendly_name = profile->friendly_name;
@@ -417,7 +411,7 @@ std::vector<Addon> InstalledAddons(const GameRoots& roots, std::string_view titl
     for (fs::directory_iterator i(root, ec), end; !ec && i != end; i.increment(ec)) {
         const fs::path dir = i->path();
         Addon addon;
-        if (!ValidateInstalledAddonDir(dir, title_id, addon, nullptr)) {
+        if (!ValidateInstalledAddonDir(dir, title_id, addon)) {
             note("Skipping uncatalogued/invalid/incomplete/unsafe add-on: " + Utf8(dir.filename()));
             continue;
         }
@@ -446,7 +440,7 @@ InstallResult InstallAddon(const fs::path& source, const GameRoots& roots, std::
         if (from_folder) {
             const std::string sfo = ReadDlcFolderSfo(source);
             if (!CatalogAddonIdentity(sfo, title_id, addon)) {
-                return Failure(InstallStatus::kUnsupportedDlc, "Folder does not contain a supported CUSA01607 add-on");
+                return Failure(InstallStatus::kUnsupportedDlc, "Folder does not contain a supported Tearaway add-on");
             }
         } else {
             if (!fs::is_regular_file(source, source_ec) || fs::file_size(source, source_ec) > kMaxPackageBytes ||
@@ -476,9 +470,7 @@ InstallResult InstallAddon(const fs::path& source, const GameRoots& roots, std::
         const std::vector<Addon> installed = InstalledAddons(roots, title_id);
         for (const Addon& old : installed) {
             if (old.label == addon.label) {
-                if (old.content_id != addon.content_id) {
-                    return Failure(InstallStatus::kForeignFolder, "Conflicting add-on identity at " + Utf8(old.directory));
-                }
+                // The EUR and USA content IDs for a Tearaway pack grant the same entitlement.
                 InstallResult up_to_date = Failure(InstallStatus::kUpToDate, "DLC already installed: " + display);
                 up_to_date.recognition = "DLC: already installed " + display;
                 return up_to_date;
@@ -627,12 +619,25 @@ DlcBatchResult InstallAddonsFromFolder(const fs::path& folder, const GameRoots& 
                                        const DlcBatchHooks& hooks, const ActiveGameContext& active_game) {
     DlcBatchResult batch;
     const bool import_extracted = IsTearawayTitle(title_id);
-    std::vector<fs::path> packages = import_extracted ? std::vector<fs::path>{} : DiscoverDlcPackages(folder);
-    if (import_extracted && PlainDirectory(folder)) {
+    if (import_extracted && !PlainDirectory(folder)) {
+        return batch;
+    }
+    std::vector<fs::path> packages = DiscoverDlcPackages(folder);
+    if (import_extracted) {
+        std::erase_if(packages, [](const fs::path& path) {
+            Package package;
+            std::error_code ec;
+            return fs::file_size(path, ec) > kMaxPackageBytes || ec || !package.Open(path).ok() ||
+                   SfoString(package.sfo(), "CATEGORY") != "ac";
+        });
         if (PlainDirectory(folder / "sce_sys")) {
             packages.push_back(folder);
         } else {
-            for (const fs::path& candidate : {folder, folder / kTearawayDlcSourceTitleId}) {
+            std::vector<fs::path> candidates{folder, folder / kTearawayDlcSourceTitleId};
+            if (title_id == kTearawayDlcTitleId) {
+                candidates.push_back(folder / kTearawayDlcTitleId);
+            }
+            for (const fs::path& candidate : candidates) {
                 if (!PlainDirectory(candidate)) {
                     continue;
                 }
@@ -786,7 +791,7 @@ AddonRemoveResult RemoveAddon(const GameRoots& roots, std::string_view title_id,
     }
 
     Addon validated;
-    if (!ValidateInstalledAddonDir(target, title_id, validated, profile)) {
+    if (!ValidateInstalledAddonDir(target, title_id, validated)) {
         out.status = AddonRemoveStatus::kUnsafeOrInvalid;
         out.detail = "Refused to remove incomplete, mismatched or unsafe DLC directory: " +
                      ScrubText(Utf8(target), options.scrub_facts);

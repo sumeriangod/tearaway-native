@@ -72,6 +72,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.rcas = ParseBool(value, v.rcas);
     } else if (key == "rcas_strength") {
         v.rcas_strength = AlnGraphics::ParseRcasStrength(ParseInt(value, -1));
+    } else if (key == AlnInput::GyroKey) {
+        v.gyro_sensitivity = AlnInput::Sensitivity(value);
+    } else if (key == AlnInput::TouchKey) {
+        v.touch_sensitivity = AlnInput::Sensitivity(value);
     } else if (key == "smaa") {
         v.smaa = ParseBool(value, v.smaa);
     } else if (key == "graphics_card") {

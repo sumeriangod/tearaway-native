@@ -186,6 +186,8 @@ enum class Id {
     ResolutionInTitle,
     FrameCounter,
     SkipIntro,
+    GyroSensitivity,
+    TouchSensitivity,
 };
 
 struct Setting {
@@ -245,6 +247,10 @@ inline constexpr Setting kSettings[] = {
      Apply::Live, kHiddenShown},
     {Id::SkipIntro, Page::Gameplay, "skip_intro", "Skip Intro",
      "Skip startup videos and go directly to the title screen.", Apply::Restart, kOffOn, AlnSettings::SkipIntro},
+    {Id::GyroSensitivity, Page::Controls, AlnInput::GyroKey, "Gyro sensitivity",
+     AlnInput::GyroHelp, Apply::Live, AlnInput::Sensitivities},
+    {Id::TouchSensitivity, Page::Controls, AlnInput::TouchKey, "Virtual touchpad sensitivity",
+     AlnInput::TouchHelp, Apply::Live, AlnInput::Sensitivities},
 };
 
 constexpr const Setting& SettingOf(Id id) {
@@ -329,6 +335,8 @@ inline std::string Current(const AlnSettings::Values& v, Id id) {
     case Id::ResolutionInTitle: return flag(v.show_resolution_title);
     case Id::FrameCounter: return flag(v.show_fps);
     case Id::SkipIntro: return flag(v.skip_intro);
+    case Id::GyroSensitivity: return std::to_string(v.gyro_sensitivity.load());
+    case Id::TouchSensitivity: return std::to_string(v.touch_sensitivity.load());
     }
     return {};
 }
@@ -370,6 +378,8 @@ inline void ApplyLive(AlnSettings::Values& v, Id id, std::string_view value) {
     case Id::FrameRateInTitle: v.show_fps_title = on; break;
     case Id::ResolutionInTitle: v.show_resolution_title = on; break;
     case Id::FrameCounter: v.show_fps = on; break;
+    case Id::GyroSensitivity: v.gyro_sensitivity = AlnInput::Sensitivity(value); break;
+    case Id::TouchSensitivity: v.touch_sensitivity = AlnInput::Sensitivity(value); break;
     case Id::AspectRatio:
     case Id::RenderResolution:
     case Id::RenderScale:

@@ -250,22 +250,26 @@ struct Info : InfoPersistent {
         bnd.user_data += ud_mask.NumRegs();
     }
 
-    void RefreshFlatBuf() {
+    [[nodiscard]] bool RefreshFlatBuf() {
         if (!replay_flat_user_data.empty()) {
             if (replay_flat_user_data.size() != srt_info.flattened_bufsize_dw) {
                 throw std::runtime_error{"shader recipe needs a different resource table"};
             }
             flattened_ud_buf.assign(replay_flat_user_data.begin(), replay_flat_user_data.end());
             RefreshResourceGuards();
-            return;
+            return true;
         }
-        flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+        // The walker skips null subtables. Never reuse their previous draw's descriptors.
+        flattened_ud_buf.assign(srt_info.flattened_bufsize_dw, 0u);
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
-        if (srt_info.walker_func) {
-            srt_info.walker_func(user_data.data(), flattened_ud_buf.data());
+        if (srt_info.walker_func && !WalkSrt(srt_info.walker_func, user_data.data(),
+                                             user_data.size(), flattened_ud_buf.data(), pgm_hash)) {
+            flattened_ud_buf.clear();
+            return false;
         }
         RefreshResourceGuards();
+        return true;
     }
 
     void RefreshResourceGuards() {

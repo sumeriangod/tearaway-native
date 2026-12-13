@@ -131,11 +131,12 @@ void TestSources() {
     const size_t other = pass.find("#else", windows);
     const size_t dual = pass.find("static Xbyak::CodeGenerator g_srt_codegen(32_MB, SrtCodeStorage());");
     CHECK(windows != std::string::npos && dual > windows && dual < other);
-    CHECK(pass.find("u8* code_patch = SrtWritable(code);") != std::string::npos);
+    // Both restored and freshly generated walkers stay immutable, even after a guest fault.
+    CHECK(pass.find("SrtWritable(") == std::string::npos);
+    CHECK(pass.find("SrtWalkerSignalHandler") == std::string::npos);
     CHECK(pass.find("const_cast<u8*>(reinterpret_cast<const u8*>(code))") == std::string::npos);
     CHECK(pass.find("SrtPublish(code, size);") != std::string::npos);
     CHECK(pass.find("SrtPublish(code, info.srt_info.walker_func_size);") != std::string::npos);
-    CHECK(pass.find("SrtPublish(static_cast<const u8*>(code), len);") != std::string::npos);
 
     const std::string loader = ReadSource("src/loader.c");
     const size_t main_at = loader.find("int main(int argc, char **argv) {");

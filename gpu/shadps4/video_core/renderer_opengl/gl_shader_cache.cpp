@@ -207,13 +207,15 @@ Shader::RuntimeInfo ShaderCache::BuildRuntimeInfo(const AmdGpu::Regs& regs, HwSt
 
 StageModule* ShaderCache::GetModule(HwStage hw_stage, SwStage sw_stage,
                                     const Shader::ShaderParams& params,
-                                    Shader::RuntimeInfo runtime_info) {
+                                    Shader::RuntimeInfo runtime_info) try {
     auto& modules = programs[params.hash];
     for (auto& module : modules) {
         auto& info = *module->info;
         info.pgm_base = params.Base();
         info.user_data = params.user_data;
-        info.RefreshFlatBuf();
+        if (!info.RefreshFlatBuf()) {
+            return nullptr;
+        }
         const Shader::StageSpecialization spec(info, runtime_info, profile, {});
         if (module->spec == spec) {
             return module.get();
@@ -231,6 +233,8 @@ StageModule* ShaderCache::GetModule(HwStage hw_stage, SwStage sw_stage,
              magic_enum::enum_name(hw_stage), params.hash, modules.size());
     modules.push_back(std::move(module));
     return modules.back().get();
+} catch (const Shader::SrtReadFault&) {
+    return nullptr;
 }
 
 GraphicsProgram* ShaderCache::Link(StageModule* vertex, StageModule* fragment,
@@ -316,6 +320,9 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
     StageModule* vertex =
         GetModule(HwStage::Vertex, SwStage::Vertex, vs_params,
                   BuildRuntimeInfo(regs, HwStage::Vertex, SwStage::Vertex));
+    if (!vertex) {
+        return nullptr;
+    }
 
     StageModule* fragment = nullptr;
     const auto* ps_program = regs.ProgramForStage(u32(HwStage::Fragment));
@@ -323,6 +330,9 @@ GraphicsProgram* ShaderCache::GetGraphics(const AmdGpu::Regs& regs, bool rect_ta
         ps_program->Address<u32*>()) {
         fragment = GetModule(HwStage::Fragment, SwStage::Fragment, AmdGpu::GetParams(*ps_program),
                              BuildRuntimeInfo(regs, HwStage::Fragment, SwStage::Fragment));
+        if (!fragment) {
+            return nullptr;
+        }
     }
 
     for (const StageModule* module : {vertex, fragment}) {
@@ -355,7 +365,8 @@ Shader::Info* ShaderCache::GetCompute(const AmdGpu::ComputeProgram& program) {
     runtime_info.hw.cs.tgid_enable = {program.IsTgidEnabled(0), program.IsTgidEnabled(1),
                                       program.IsTgidEnabled(2)};
     runtime_info.hw.cs.shared_memory_size = program.SharedMemSize();
-    return GetModule(HwStage::Compute, SwStage::Compute, params, runtime_info)->info.get();
+    auto* module = GetModule(HwStage::Compute, SwStage::Compute, params, runtime_info);
+    return module ? module->info.get() : nullptr;
 }
 
 } // namespace OpenGL

@@ -114,7 +114,7 @@ static uint64_t tearaway_graphics_growth(const AlnResolution *target) {
     const uint64_t pixels = (uint64_t)target->width * target->height;
     if (target->height <= 1080 || pixels <= native_pixels) return 0;
     // At the stamp, the extra render targets consumed about 170 bytes per additional pixel.
-    // Grow in 64 MiB steps and keep the enclosing 2855 MiB graphics allocation below 4 GiB.
+    // Grow in 64 MiB steps within the retail graphics allocator's 4 GiB limit.
     const uint64_t bytes_per_pixel = 170;
     const uint64_t step = 64u << 20, limit = 1024u << 20;
     const uint64_t extra_pixels = pixels - native_pixels;
@@ -126,8 +126,8 @@ int aln_apply_display_data(unsigned char *image, uint64_t image_size, const Tear
                            const AlnResolution *target, uint64_t *extra_bytes, char *error, size_t error_size) {
     static const AlnDisplayData retail = {1920, 1080, 1920.0f, 1080.0f, 1920.0f / 1080.0f};
     static const float retail_widget_widths[] = {15.0f, 30.0f};
-    // GFX_GARLIC descriptor in the unrelocated EU and US 1.04 images.
-    static const TearawayGraphicsBucket retail_graphics = {0x79cbfa, 0x96400000, 0x1000, 0x10, 2, 1, 0};
+    const TearawayGraphicsBucket retail_graphics = {sites->graphics_name, sites->graphics_capacity,
+                                                     0x1000, 0x10, 2, 1, 0};
     const uint32_t offset = sites->dimensions, widget_offset = sites->widget_widths;
     const uint32_t bucket_offset = sites->graphics_bucket;
     const uint64_t growth = tearaway_graphics_growth(target);

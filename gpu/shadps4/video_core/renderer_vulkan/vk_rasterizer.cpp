@@ -851,14 +851,10 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
             std::memcpy(flat.data(), snapshot.user_data,
                         std::min(snapshot.user_data_size, snapshot.flat_size) * sizeof(u32));
             // Pointers in the tables may be stale by now: a fault only skips the check.
-            sigjmp_buf recover;
-            if (sigsetjmp(recover, 0)) {
-                runtime_fault_recover = nullptr;
+            if (!Shader::WalkSrt(srt.walker_func, snapshot.user_data, snapshot.user_data_size,
+                                 flat.data(), snapshot.info->pgm_hash)) {
                 continue;
             }
-            runtime_fault_recover = &recover;
-            srt.walker_func(snapshot.user_data, flat.data());
-            runtime_fault_recover = nullptr;
             if (std::memcmp(flat.data(), snapshot.flat, snapshot.flat_size * sizeof(u32)) != 0) {
                 u32 first = 0, count = 0;
                 for (u32 w = 0; w < snapshot.flat_size; ++w) {
@@ -1402,7 +1398,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         return;
     }
     // Tearaway's final composite writes the world and UI together to VideoOut.
-    if (cs.pgm_hash == 0x29654212 &&
+    if ((cs.pgm_hash == 0x29654212 || cs.pgm_hash == 0xd66f7c1c) &&
         std::ranges::any_of(bound_images, [&](auto id) {
             return FrameCapture::IsDisplayBuffer(texture_cache.GetImage(id).info.guest_address);
         })) {
@@ -1433,7 +1429,8 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     // The vertical bloom filter processes one column per invocation. The guest dispatch
     // covers the 480 columns of its native quarter-resolution buffer.
     constexpr u32 bloom_columns_per_group = 60;
-    if (cs.pgm_hash == 0x2c9de740 && dim_x == 8 && dim_y == 1 && dim_z == 1) {
+    if ((cs.pgm_hash == 0x2c9de740 || cs.pgm_hash == 0xeebd9bc6) &&
+        dim_x == 8 && dim_y == 1 && dim_z == 1) {
         const u32 width = EmulatorSettings.GetInternalScreenWidth() / 4;
         const u32 height = EmulatorSettings.GetInternalScreenHeight() / 4;
         if (width > dim_x * bloom_columns_per_group &&

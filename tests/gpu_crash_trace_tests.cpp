@@ -513,7 +513,7 @@ void ReportBindingStaysInBounds() {
 }
 
 // The report's transition on the image it reached: the 1 x 1 depth-stencil image, last a copy
-// destination. Index 1 has no state: the assertion, after a log line with the image metadata.
+// destination. The driver must get a barrier only for layer zero. Keep the original range in the log.
 int ReportTransitionChild(const std::string& path) {
     if (!std::freopen(path.c_str(), "w", stderr)) {
         return 2;
@@ -526,21 +526,33 @@ int ReportTransitionChild(const std::string& path) {
     Image::Barriers barriers;
     depth.image->GetBarriers(barriers, vk::ImageLayout::eGeneral, kStorage,
                              vk::PipelineStageFlagBits2::eAllCommands, kReportRange);
-    return 3;
+    const auto& states = depth.image->backing->subresource_states;
+    if (barriers.size() != 1 || !BarrierIs(barriers[0], 0, 0) ||
+        states.size() != 1 || states[0].layout != vk::ImageLayout::eGeneral) {
+        return 3;
+    }
+    return 0;
 }
 
-void ReportTransitionAsserts(const char* self, const std::string& path) {
+void ReportTransitionClamped(const char* self, const std::string& path) {
     const int status = RunTestChild(self, "--report-transition-child", path);
-    CHECK(status == 23 + StopMarkStatus);
+    CHECK(status == 0);
     const std::string text = ReadFile(path.c_str());
     const size_t line = text.find("Image barrier outside the image: uid 0 ");
     const size_t assertion = text.find("GetBarriers: Assertion Failed!");
     const size_t stop = text.find("fatal stop: GPU library assertion failed, status 23");
-    CHECK(line != std::string::npos && assertion != std::string::npos && line < assertion);
-    CHECK(stop != std::string::npos && stop > assertion);
+    CHECK(line != std::string::npos);
+    CHECK(assertion == std::string::npos && stop == std::string::npos);
     CHECK(text.find("1 levels x 1 layers, aspect { Depth | Stencil }; range levels 0+1 layers 0+16 "
                     "(last index 15, 1 states); TransferDstOptimal -> General") != std::string::npos);
     CHECK(text.find("Image barrier outside the image", line + 1) == std::string::npos);
+
+    BarrierImage image{2, 2, kColor};
+    Image::Barriers barriers;
+    image.image->GetBarriers(barriers, vk::ImageLayout::eGeneral, kStorage,
+                             vk::PipelineStageFlagBits2::eAllCommands,
+                             SubresourceRange{{1, 1}, {0xFFFFFFFFu, 0xFFFFFFFFu}});
+    CHECK(barriers.size() == 1 && BarrierIs(barriers[0], 1, 1));
 }
 
 std::string ReadSource(const char* relative) {
@@ -1386,7 +1398,7 @@ int main(int argc, char** argv) {
     ResolvedImageCoversEachCount();
     ImageBarrierSubresources();
     ReportBindingStaysInBounds();
-    ReportTransitionAsserts(argv[0], output("transition.txt"));
+    ReportTransitionClamped(argv[0], output("transition.txt"));
     DepthRedirectNeedsTheViewRange();
     DepthLinkLifetime();
     DepthRedirectChecksTheViewRange();

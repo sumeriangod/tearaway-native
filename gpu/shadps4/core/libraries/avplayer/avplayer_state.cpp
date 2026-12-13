@@ -221,11 +221,18 @@ bool AvPlayerState::Resume() {
     // the event after the lock (see Start).
     AvState state;
     {
-        std::shared_lock lock(m_source_mutex);
-        if (m_up_source == nullptr || m_current_state != AvState::Pause) {
-            LOG_ERROR(Lib_AvPlayer, "Could not resume playback.");
+        std::unique_lock lock(m_source_mutex);
+        const auto current = m_current_state.load();
+        if (m_up_source == nullptr || current != AvState::Pause) {
+            // Tearaway polls Resume while the video is already playing or has ended.
+            if (m_last_resume_rejection != current) {
+                LOG_WARNING(Lib_AvPlayer, "Could not resume playback in state {}.",
+                            magic_enum::enum_name(current));
+                m_last_resume_rejection = current;
+            }
             return false;
         }
+        m_last_resume_rejection.reset();
         m_up_source->Resume();
         state = m_previous_state.load();
         SetState(state);

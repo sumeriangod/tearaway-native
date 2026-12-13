@@ -50,6 +50,7 @@ public:
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();
     bool ReadGuidingMouse(float* yaw, float* pitch) const;
+    bool ReadTouchMouse(float* x, float* y) const;
     /// Asks for the same shutdown as closing the window. Callable from any thread; false when already requested.
     bool RequestClose() { return !close_requested.exchange(true); }
     /// Keyboard text entry for the system IME dialog; typed text shows in the title bar.
@@ -74,14 +75,16 @@ private:
     void UpdateFpsTitle();
     void UpdateDisplayRefresh();
     void UpdateCursor();
-    void UpdateGuidingMouse();
+    void UpdateMouseInput();
     bool TrackControllerEvent(const SDL_Event& event);
     std::unordered_map<u32, PadActivity> pad_activity; ///< window thread
     AlnCursor::State cursor; ///< window thread
     static constexpr float kIdleMouseYaw = 360.0f;
     struct MouseAim { float yaw = kIdleMouseYaw, pitch = 0.0f; };
     std::atomic<MouseAim> mouse_aim{MouseAim{}};
-    bool mouse_aim_blocked{}; ///< wait for release after an overlay or loss of focus
+    struct MouseTouch { float x = -1.0f, y = 0.0f; };
+    std::atomic<MouseTouch> mouse_touch{MouseTouch{}};
+    u32 mouse_blocked{}; ///< mouse buttons that must be released after an overlay or loss of focus
     void RefreshTitle();
     std::chrono::steady_clock::time_point fps_started{};
     AlnFrameReport::Counters fps_counters{};

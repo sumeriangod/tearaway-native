@@ -23,6 +23,7 @@ struct DlcRowView {
     const DlcProfile* profile = nullptr;
     std::string display_name;
     DlcItemState state = DlcItemState::kNotInstalled;
+    bool requires_update = false;
 
     const char* StateLabel() const;
     bool IsInstalledOnDisk() const { return state != DlcItemState::kNotInstalled; }
@@ -57,6 +58,7 @@ struct DlcStartupLogEntry {
     std::string friendly_name;
     std::string label;
     bool active = false;
+    std::string_view required_version = {};
 };
 
 std::string DlcDisplayName(std::string_view friendly_name);

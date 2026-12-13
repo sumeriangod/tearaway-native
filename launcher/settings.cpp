@@ -16,6 +16,7 @@
 #include <SDL3/SDL_locale.h>
 
 #include "../gpu/shim/aln_graphics.h"
+#include "../gpu/shim/aln_input.h"
 #include "aln_cheats.h"
 #include "aln_frame_rate.h"
 #include "aln_keys.h"
@@ -35,6 +36,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kShowLauncherKey, "1"},
     {kControllerPromptsKey, kDefaultControllerPrompts},
     {kTearawayControllerPromptsKey, kPromptsAuto},
+    {AlnInput::GyroKey, "100"},
+    {AlnInput::TouchKey, "100"},
     {kDisplayModeKey, "windowed"},
     {kWindowWidthKey, "1920"},
     {kWindowHeightKey, "1080"},
@@ -64,6 +67,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kControllerOptionsMenuKey, "l3+r3"},
     {kVisualDiagKeyKey, ALN_VISUAL_DIAG_KEY_DEFAULT},
     {kDetailedLoggingKey, "1"},
+    {kTraceImportsKey, "0"},
     {kAllowOverlayProgramsKey, "0"},
     {kOnlineEnabledKey, "0"},
     {kOnlineNameKey, net::kDefaultOnlineName},
@@ -177,6 +181,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     if (std::any_of(std::begin(aln_key_actions), std::end(aln_key_actions),
                     [&](const AlnKeyInfo& action) { return key == action.ini_key; })) {
         return aln_key_from_name(std::string(value).c_str()) != 0;
+    }
+    if (key == AlnInput::GyroKey || key == AlnInput::TouchKey) {
+        return std::to_string(AlnInput::Sensitivity(value)) == value;
     }
     if (key == kControllerPromptsKey || key == kTearawayControllerPromptsKey) {
         return (key == kTearawayControllerPromptsKey && value == kPromptsAuto) ||
@@ -542,6 +549,13 @@ extern "C" int aln_detailed_logging(const char* settings_file) {
     return settings.GetBool(kDetailedLoggingKey, true) ? 1 : 0;
 }
 
+extern "C" int aln_trace_imports(const char* settings_file) {
+    using namespace aln;
+    if (!settings_file || !*settings_file) return 0;
+    const LauncherSettings settings(PathFromUtf8(settings_file));
+    return settings.GetBool(kDetailedLoggingKey, true) && settings.GetBool(kTraceImportsKey, false);
+}
+
 namespace aln {
 namespace {
 
@@ -563,6 +577,8 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
                                ", cheats locked for Online Play");
     if (build && IsTearawayTitle(build->title_id)) {
         line("Controller prompts " + settings.Get(kTearawayControllerPromptsKey, kPromptsAuto));
+        line("Input sensitivity: gyro " + settings.Get(AlnInput::GyroKey, "100") +
+             "%, virtual touchpad " + settings.Get(AlnInput::TouchKey, "100") + "%");
     } else {
         line(std::string("Controller prompts ") + AlnPromptStyleLabel(aln_controller_prompts_style(Utf8(settings.file()).c_str())));
     }

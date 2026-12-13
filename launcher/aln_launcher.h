@@ -71,6 +71,7 @@ int aln_aspect_ratio(const char *settings_file, const char *image_dir);
 
 /* 1 when the settings file keeps the logs of normal sessions (detailed_logging; 1 by default). */
 int aln_detailed_logging(const char *settings_file);
+int aln_trace_imports(const char *settings_file);
 
 /* 1 when the settings file skips the intro video (skip_intro; 0 by default). */
 int aln_skip_intro(const char *settings_file);

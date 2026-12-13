@@ -33,6 +33,7 @@
 #include "aln_png.h"
 #include "aln_displays.h"
 #include "aln_graphics.h"
+#include "aln_input.h"
 #include "aln_menu_buttons.h"
 #include "aln_resolution.h"
 #include "dlc_page.h"
@@ -116,7 +117,8 @@ std::string GameFilesHelp() {
     return Tr("Select your own legally obtained Tearaway Unfolded PKG, or an already extracted game folder (the one with "
               "eboot.bin, sce_module and sce_sys). Supported: ") +
            SupportedBuildsText() +
-           Tr(". Install the complete EU 1.04 package or a complete extracted EU or USA 1.04 folder. "
+           Tr(". Install a complete EU 1.04 PKG, an EU or USA 1.00 base PKG, or a complete extracted folder "
+              "for any supported copy. "
               "Reinstalling keeps your saves and settings.");
 }
 constexpr char kUpdateHelp[] =
@@ -1793,10 +1795,19 @@ private:
             ui.Combo("Controller prompts", "Auto follows the controller for player 1. Applies at launch.",
                      kTearawayControllerPromptsKey, kPromptsAuto,
                      {{kPromptsAuto, "Auto"}, {kPromptsXbox, "Xbox"}, {kPromptsPlayStation, "PlayStation"}});
+            std::vector<trg::Option> sensitivity;
+            for (const auto& option : AlnInput::Sensitivities) {
+                sensitivity.push_back({std::string(option.value), std::string(option.label)});
+            }
+            ui.Combo("Gyro sensitivity", AlnInput::GyroHelp, AlnInput::GyroKey, "100", sensitivity);
+            ui.Combo("Virtual touchpad sensitivity", AlnInput::TouchHelp, AlnInput::TouchKey, "100", sensitivity);
         }
         ui.Info("Controller", "PlayStation and Xbox controllers recognized by SDL work automatically.");
         ui.Info("Touchpad on Xbox",
                 "Back / View clicks the touchpad. Hold it and flick the right stick to swipe. Center the stick to swipe again.");
+        ui.Info("Draw with a controller",
+                "Hold the left stick button, then hold Back / View and draw with the right stick. Release Back / View to lift.");
+        ui.Info("Draw with the mouse", "Hold the left mouse button and drag. Release to lift, or click briefly to tap.");
         ui.Info("Guiding Light with mouse",
                 "Hold the right mouse button and move the mouse while the light is available. Release to drop what you are dragging.");
         ui.Info("Keyboard", "Controls player 1 alongside the controller.");
@@ -1972,6 +1983,10 @@ private:
         ui.Heading("Diagnostics");
         ui.Toggle("Detailed logging", "Keeps normal session logs after exiting. Logs from crashes are retained.",
                   kDetailedLoggingKey, true);
+        ImGui::BeginDisabled(!settings_.GetBool(kDetailedLoggingKey, true));
+        ui.Toggle("Trace PS4 calls", "Requires Detailed logging. Logs runtime call counts every two seconds. "
+                  "Use for troubleshooting only. May affect performance.", kTraceImportsKey, false);
+        ImGui::EndDisabled();
         if (ui.ButtonRow("Logs folder", "Open the folder containing session and crash logs", "Open logs folder")) {
             OpenLogsFolder();
         }

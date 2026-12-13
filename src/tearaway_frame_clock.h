@@ -11,7 +11,7 @@ extern "C" {
 float tearaway_advance_frame_clock(double *elapsed, float milliseconds);
 size_t tearaway_frame_clock_stub_bytes(void);
 
-/* A null stub checks support without changing the game. Both 1.04 regions use the same clock. */
+/* A null stub checks support without changing the game. */
 int tearaway_frame_clock_setup(uint8_t *image, uint64_t size, uint64_t entry,
                               uint8_t *stub, size_t stub_size);
 

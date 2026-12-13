@@ -29,6 +29,7 @@
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/passes/spawn_loop_bound.h"
 #include "shader_recompiler/ir/passes/wave64_revision.h"
+#include "tearaway_product.h"
 #include "video_core/cache_files.h"
 #include "video_core/cache_storage.h"
 #include "video_core/pipeline_cache_policy.h"
@@ -40,7 +41,7 @@
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 static constexpr u32 ShaderBinaryVersion = 18u; // Deterministic resource tables and startup mappings.
-static constexpr u32 ShaderMetaVersion = 10u; // tw: loop-counter T# shadows (9: near_clip_mode; 8: guards; 7: aln needs_native)
+static constexpr u32 ShaderMetaVersion = 11u; // Older entries may contain walkers permanently patched after a bad read.
 static constexpr u32 PipelineKeyVersion = 11u; // Rebuild pipelines using the old depth-of-field shaders.
 static constexpr size_t MaxStoredPermutations = 32;
 static constexpr u32 Wave64MetaTag = 0x34365657; // WV64
@@ -552,8 +553,11 @@ std::string ComputeBlobName(u64 value) {
 
 PipelineCachePolicy::StoreIdentity CurrentStore() {
     const auto& game = Common::ElfInfo::Instance();
+    // Rebuild 1.00 caches written before its depth-of-field shaders were corrected.
+    const auto cache_version = IsTearawayTitle(game.GameSerial()) && game.AppVer() == "1.00"
+                                   ? "1.00-depth-of-field" : game.AppVer();
     return PipelineCachePolicy::CurrentStoreIdentity(
-        game.GameSerial(), game.AppVer(), Serialization::ShaderBinaryVersion,
+        game.GameSerial(), cache_version, Serialization::ShaderBinaryVersion,
         Serialization::ShaderMetaVersion, Serialization::PipelineKeyVersion,
         sizeof(Shader::Profile));
 }
@@ -967,9 +971,11 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage, 
             Common::GpuTrace::NoteShaderRestored();
         }
     }
-    it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx, spv_hash);
+    auto& cached_program = *it_pgm.value();
+    spec.info = &cached_program.info;
+    cached_program.InsertPermut(module, std::move(spec), perm_idx, spv_hash);
 
-    sel.infos[stage] = &it_pgm.value()->info;
+    sel.infos[stage] = &cached_program.info;
     sel.modules[stage] = module;
     sel.spv_hashes[stage] = spv_hash;
 
@@ -1283,15 +1289,14 @@ static std::string RemapCatalogPipeline(Serialization::Archive& archive, bool is
 bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progress) {
     const auto& game = Common::ElfInfo::Instance();
     auto& db = Storage::DataBase::Instance();
-    if ((game.GameSerial() != "CUSA00562" && game.GameSerial() != "CUSA01607") ||
-        game.AppVer() != "1.04" ||
+    if (!IsTearawayTitle(game.GameSerial()) ||
         !EmulatorSettings.IsPipelineCacheEnabled() || !db.ConcurrentReads() ||
         EmulatorSettings.IsShaderCollect() || EmulatorSettings.IsPatchShaders() ||
         EmulatorSettings.IsDumpShaders()) {
         return false;
     }
 
-    auto catalog = ShaderRecipes::LoadCatalog();
+    auto catalog = ShaderRecipes::LoadCatalog(game.AppVer());
     if (!catalog) {
         return false;
     }
@@ -1752,16 +1757,15 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
     if (program.pending) {
         return false; // the game is compiling a permutation that takes the next index
     }
-    const auto it = std::ranges::find(program.modules, stage.spec, &Program::Module::spec);
-    if (it != program.modules.end()) {
-        if (size_t(std::distance(program.modules.begin(), it)) != stage.perm_idx) {
+    // Like first-run preparation, restore the exact slot named in the pipeline key.
+    // A draw with unbound resources can match several slots with different SPIR-V.
+    if (stage.perm_idx < program.modules.size() && program.modules[stage.perm_idx].module) {
+        const auto& existing = program.modules[stage.perm_idx];
+        if (existing.spv_hash != stage.spv_hash || existing.spec != stage.spec) {
             return false;
         }
-        stage.result = it->module;
+        stage.result = existing.module;
     } else {
-        if (stage.perm_idx < program.modules.size() && program.modules[stage.perm_idx].module) {
-            return false;
-        }
         stage.spec.info = &program.info;
         program.InsertPermut(stage.module, std::move(stage.spec), stage.perm_idx, stage.spv_hash);
         stage.module_kept = true;
@@ -1800,7 +1804,10 @@ void PipelineCache::PumpWarmUp() {
         for (auto& built : ready) {
             const bool already = built.is_compute ? compute_pipelines.contains(built.compute_key)
                                                   : graphics_pipelines.contains(built.graphics_key);
-            if (!already) {
+            if (already) {
+                // The game can claim the key after the worker's last check.
+                warm.skipped_game.fetch_add(1, std::memory_order_relaxed);
+            } else {
                 std::array<const Shader::Info*, MaxShaderStages> live_infos{};
                 bool usable = true;
                 {

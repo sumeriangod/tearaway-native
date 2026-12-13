@@ -66,9 +66,9 @@ def main():
         check(profile['content_id'][7:16] == title, f'{name}: content id {profile["content_id"]} names another title')
 
     folders = [b['folder'] for _, _, b in python]
-    hashes = [b['eboot_sha256'] for _, _, b in python]
+    title_hashes = [(title, b['eboot_sha256']) for title, _, b in python]
     check(len(set(folders)) == len(folders), 'two builds share a folder')
-    check(len(set(hashes)) == len(hashes), 'two builds share an eboot.bin')
+    check(len(set(title_hashes)) == len(title_hashes), 'two builds of the same title share an eboot.bin')
     shared = [n for n in re.search(r'kSharedGameFiles\[\] = \{(.*?)\};', (ROOT / 'launcher' / 'game_profile.h')
                                    .read_text(encoding='utf-8'), re.S).group(1).split('"')[1::2]]
     for title, version, build in python:

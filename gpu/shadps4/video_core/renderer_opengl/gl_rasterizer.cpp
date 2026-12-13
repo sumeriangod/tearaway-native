@@ -1365,7 +1365,7 @@ bool Rasterizer::TryKnownCompute(const Shader::Info& info) {
 void Rasterizer::DispatchDirect() {
     const auto& cs = liverpool->GetCsRegs();
     const Shader::Info* info = shaders.GetCompute(cs);
-    if (!TryKnownCompute(*info)) {
+    if (info && !TryKnownCompute(*info)) {
         Report(fmt::format("compute shader {:#x} was skipped: OpenGL 3.3 has no compute stage",
                            info->pgm_hash));
     }

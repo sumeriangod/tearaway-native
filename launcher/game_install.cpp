@@ -346,6 +346,18 @@ InstallResult UnsupportedOrFailure(const GameCheck& check, DiagnosisRequest requ
                                  diagnosis.classification == SourceClass::kLegacyGame;
     InstallResult result = Failure(game_identified ? InstallStatus::kUnsupportedBuild : FromCheck(check), check.detail);
     result.diagnostics = std::move(diagnosis.lines);
+    if (diagnosis.classification == SourceClass::kTearaway && check.build && !check.eboot_sha256.empty() &&
+        check.eboot_sha256 != check.build->eboot_sha256) {
+        result.executable_mismatch_build = check.build->label;
+        result.diagnostics.push_back("Installation: received eboot.bin SHA-256 " + check.eboot_sha256);
+        result.diagnostics.push_back("Installation: expected eboot.bin SHA-256 for " + result.executable_mismatch_build +
+                                     " is " + check.build->eboot_sha256);
+        for (const GameBuild& build : builds) {
+            if (check.eboot_sha256 == build.eboot_sha256) {
+                result.diagnostics.push_back(std::string("Installation: received eboot.bin matches ") + build.label);
+            }
+        }
+    }
     return result;
 }
 
@@ -799,6 +811,7 @@ std::optional<InstallResult> RejectForeignExecutable(const fs::path& file, Packa
                    : identity.layer > 0 ? "the update's eboot.bin is not the supported build's"
                                         : "eboot.bin is not the supported build";
     check.build = identity.build;
+    check.eboot_sha256 = sha;
     return UnsupportedOrFailure(check, file, package, loaded, builds, hooks);
 }
 
@@ -1474,7 +1487,12 @@ InstallMessage DescribeInstall(InstallStatus status) {
 
 InstallMessage DescribeInstall(const InstallResult& result) {
     InstallMessage message = DescribeInstall(result.status);
-    if (result.status == InstallStatus::kUpdateForOtherTitle) {
+    if (result.status == InstallStatus::kUnsupportedBuild && !result.executable_mismatch_build.empty()) {
+        message = {Tr("The game executable does not match"),
+                   Tr("The metadata identifies ") + result.executable_mismatch_build +
+                       Tr(". The eboot.bin file differs from the verified copy. Select a complete export of this version. "
+                          "If the problem persists, send the session log using Bug Report.")};
+    } else if (result.status == InstallStatus::kUpdateForOtherTitle) {
         message.title = Tr("This update is for ") + result.update_title_id + Tr(", but the installed game is ") +
                         result.installed_title_id;
     } else if (result.status == InstallStatus::kOlderUpdate) {

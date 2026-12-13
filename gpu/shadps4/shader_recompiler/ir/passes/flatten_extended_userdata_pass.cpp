@@ -1,22 +1,24 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <boost/container/flat_map.hpp>
 #include <queue>
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
 #include <xxhash.h>
+#include "aln_log_repeat.h"
+#include "aln_toggles.h"
 #include "common/arch.h"
 #include "common/decoder.h"
 #include "common/io_file.h"
 #include "common/logging/log.h"
 #include "common/path_util.h"
-#include "common/signal_context.h"
 #include "core/emulator_settings.h"
-#include "core/signals.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
 #include "shader_recompiler/ir/opcodes.h"
@@ -28,6 +30,48 @@
 #ifdef _WIN32
 #include "aln_dual_code.h"
 #endif
+
+// Adapted from dark-knight75/tearaway-unfolded-pc. A bad guest table belongs to
+// this draw, never to the shared code used by later draws or saved to disk.
+bool Shader::WalkSrt(PFN_SrtWalker walker, const u32* user_data, size_t words, u32* flat,
+                     u64 shader_hash) {
+    using Clock = std::chrono::steady_clock;
+    thread_local std::unordered_set<u64> failed;
+    thread_local Clock::time_point expires;
+    const auto key = [&] {
+        return XXH3_64bits_withSeed(user_data, words * sizeof(u32), reinterpret_cast<u64>(walker));
+    };
+    if (!failed.empty()) {
+        if (Clock::now() >= expires) {
+            failed.clear();
+        } else if (failed.contains(key())) {
+            return false;
+        }
+    }
+
+    sigjmp_buf* const outer = runtime_fault_recover;
+    sigjmp_buf recover;
+    if (sigsetjmp(recover, 0)) {
+        runtime_fault_recover = outer;
+        if (failed.empty()) {
+            expires = Clock::now() + std::chrono::seconds(2);
+        }
+        if (failed.size() < 4096) {
+            failed.insert(key());
+        }
+        static std::atomic<std::uint64_t> faults{};
+        const auto n = AlnLogRepeat::Next(faults);
+        if (AlnLogRepeat::ShouldLog(n)) {
+            LOG_WARNING(Render_Recompiler, "SRT read failed for shader {:#x} ({} faults), skipping table",
+                        shader_hash, n + 1);
+        }
+        return false;
+    }
+    runtime_fault_recover = &recover;
+    walker(user_data, flat);
+    runtime_fault_recover = outer;
+    return true;
+}
 
 #ifdef ARCH_X86_64
 
@@ -50,10 +94,6 @@ static const u8* SrtExecutable(const u8* emitted) {
     return g_srt_code.ToExecutable(emitted);
 }
 
-static u8* SrtWritable(const void* code) {
-    return g_srt_code.ToWritable(code);
-}
-
 static void SrtPublish(const u8* code, size_t size) {
     g_srt_code.Publish(code, size);
 }
@@ -64,31 +104,11 @@ static const u8* SrtExecutable(const u8* emitted) {
     return emitted;
 }
 
-static u8* SrtWritable(const void* code) {
-    return const_cast<u8*>(static_cast<const u8*>(code));
-}
-
 static void SrtPublish(const u8*, size_t) {}
 #endif
-static const u8* g_srt_codegen_start = nullptr;
 // aln: the shader compiler and the background cache warm-up append walkers from different
 // threads.
 static std::mutex g_srt_codegen_mutex;
-
-namespace {
-bool SrtWalkerSignalHandler(void* context, void* fault_address);
-}
-
-// aln: called with g_srt_codegen_mutex held before the first walker is placed, whether compiled or
-// restored from the shader cache, so every walker lies inside the handled range.
-static void HandleWalkerFaults() {
-    if (g_srt_codegen_start == nullptr) {
-        g_srt_codegen_start = SrtExecutable(g_srt_codegen.getCurr());
-        // Call after the memory invalidation handler
-        constexpr u32 priority = 1;
-        Core::Signals::Instance()->RegisterAccessViolationHandler(SrtWalkerSignalHandler, priority);
-    }
-}
 
 // tw: diagnostic for the 32 MB walker area filling up in Tearaway ("code is too big"): walkers over 16 KB and every
 // 4 MB of the area used. Call with g_srt_codegen_mutex held.
@@ -127,7 +147,6 @@ namespace Shader {
 
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     std::scoped_lock lock{g_srt_codegen_mutex};
-    HandleWalkerFaults();
     const u64 hash = XXH3_64bits(ptr, size);
     if (const u8* existing = FindWalker(ptr, size, hash)) {
         return (PFN_SrtWalker)existing;
@@ -168,59 +187,6 @@ static void DumpSrtProgram(const Shader::Info& info, const u8* code, size_t code
         file.WriteString(s);
         address += instruction.length;
     }
-}
-
-bool SrtWalkerSignalHandler(void* context, void* fault_address) {
-    // Only handle if the fault address is within the SRT code range
-    const u8* code_start = g_srt_codegen_start;
-    const u8* code_end = code_start + g_srt_codegen.getSize();
-    const void* code = Common::GetRip(context);
-    if (code < code_start || code >= code_end) {
-        return false; // Not in SRT code range
-    }
-
-    // Patch instruction to zero register
-    ZydisDecodedInstruction instruction;
-    ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-    ZyanStatus status = Common::Decoder::Instance()->decodeInstruction(instruction, operands,
-                                                                       const_cast<void*>(code), 15);
-
-    ASSERT(ZYAN_SUCCESS(status) && instruction.mnemonic == ZYDIS_MNEMONIC_MOV &&
-           operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-           operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY);
-
-    size_t len = instruction.length;
-    const size_t patch_size = 3;
-    u8* code_patch = SrtWritable(code);
-
-    // We can only encounter rdi or r10d as the first operand in a
-    // fault memory access for SRT walker.
-    switch (operands[0].reg.value) {
-    case ZYDIS_REGISTER_RDI:
-        // mov rdi, [rdi + (off_dw << 2)] -> xor rdi, rdi
-        code_patch[0] = 0x48;
-        code_patch[1] = 0x31;
-        code_patch[2] = 0xFF;
-        break;
-    case ZYDIS_REGISTER_R10D:
-        // mov r10d, [rdi + (off_dw << 2)] -> xor r10d, r10d
-        code_patch[0] = 0x45;
-        code_patch[1] = 0x31;
-        code_patch[2] = 0xD2;
-        break;
-    default:
-        UNREACHABLE_MSG("Unsupported register for SRT walker patch");
-        return false;
-    }
-
-    // Fill nops
-    memset(code_patch + patch_size, 0x90, len - patch_size);
-    SrtPublish(static_cast<const u8*>(code), len);
-
-    LOG_WARNING(Render_Recompiler, "Patched SRT walker at {}, fault address {}", code,
-                fault_address);
-
-    return true;
 }
 
 using namespace Shader;
@@ -700,7 +666,7 @@ static bool ComputeOffset(Xbyak::CodeGenerator& c, Xbyak::Reg32 reg, PassInfo& p
                 }
             }
         }
-        LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, Phi");
+        // VisitPointer retries this ordinary case with a first-layer shadow.
         return false;
     default:
         LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, {}",
@@ -746,6 +712,12 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     }
     PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
     ASSERT(use_list);
+
+    // Inactive material layers use null child pointers. Keep the zero-filled slots
+    // for just this subtree so the active layers can still be translated and drawn.
+    Xbyak::Label done;
+    c.test(rdi, rdi);
+    c.jz(done, Xbyak::CodeGenerator::T_NEAR);
 
     // First copy all the src data from this tree level
     // That way, all data that was contiguous in the guest SRT is also contiguous in the
@@ -799,6 +771,7 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
         }
     }
 
+    c.L(done);
     PopPtr(c);
 }
 
@@ -809,7 +782,6 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         return;
     }
     std::scoped_lock lock{g_srt_codegen_mutex};
-    HandleWalkerFaults();
 
     const size_t start = c.getSize();
     const u8* emitted = c.getCurr();
@@ -1041,7 +1013,9 @@ void FlattenExtendedUserdataPass(IR::Program& program) {
         }
     }
 
-    program.info.RefreshFlatBuf();
+    if (!program.info.RefreshFlatBuf()) {
+        throw SrtReadFault{};
+    }
 }
 
 } // namespace Shader::Optimization

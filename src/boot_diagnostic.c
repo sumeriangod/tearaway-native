@@ -19,6 +19,35 @@ static int enabled;
 static uint64_t started_ms;
 static uint64_t counters[ALN_DIAG_COUNTERS];
 static unsigned events;
+static AlnImportCount *imports;
+static size_t import_count;
+static uint64_t next_import_report;
+
+void aln_boot_diag_set_imports(AlnImportCount *entries, size_t count) {
+    imports = entries;
+    import_count = count;
+}
+
+static void report_imports(double seconds) {
+    char line[1024];
+    size_t used = 0;
+    for (size_t i = 0; i < import_count; ++i) {
+        AlnImportCount *entry = &imports[i];
+        if (!entry->name) continue;
+        const uint64_t calls = __atomic_load_n(&entry->calls, __ATOMIC_RELAXED);
+        if (calls == entry->previous) continue;
+        if (sizeof(line) - used < 160) {
+            printf("PS4 calls: +%.3f s %s\n", seconds, line);
+            used = 0;
+        }
+        int n = snprintf(line + used, sizeof(line) - used, "%s%s%zu/%.96s+%llu",
+                         used ? " " : "", entry->previous ? "" : "new:", i, entry->name,
+                         (unsigned long long)(calls - entry->previous));
+        if (n > 0 && (size_t)n < sizeof(line) - used) used += (size_t)n;
+        entry->previous = calls;
+    }
+    if (used) printf("PS4 calls: +%.3f s %s\n", seconds, line);
+}
 
 static uint64_t now_ms(void) {
     struct timespec t;
@@ -130,9 +159,14 @@ static void watch_from(uint64_t now) {
 void aln_boot_diag_watch_reset(uint64_t now) {
     watch_from(now);
     watch.taken = 0;
+    next_import_report = now + 2000;
 }
 
 int aln_boot_diag_poll(uint64_t now) {
+    if (imports && now >= next_import_report) {
+        report_imports(elapsed_s());
+        next_import_report = now + 2000;
+    }
     pthread_mutex_lock(&report_lock);
     const uint64_t flips = counter(ALN_DIAG_FLIP);
     if (flips != watch.flips) {
@@ -144,7 +178,7 @@ int aln_boot_diag_poll(uint64_t now) {
         watch.armed = 0;
         snapshot(++watch.taken, now - watch.progress_ms);
     }
-    const int more = watch.taken < MAX_SNAPSHOTS || !watch.armed;
+    const int more = imports || watch.taken < MAX_SNAPSHOTS || !watch.armed;
     pthread_mutex_unlock(&report_lock);
     return more;
 }

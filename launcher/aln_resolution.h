@@ -64,6 +64,7 @@ int aln_apply_resolution(unsigned char *image, uint64_t image_size, const AlnRes
 
 typedef struct {
     uint32_t dimensions, widget_widths, graphics_bucket;
+    uint64_t graphics_name, graphics_capacity; /* Original GFX_GARLIC values before relocations. */
 } TearawayDisplaySites;
 
 /* Checks every affected site before writing. extra_bytes is the corresponding direct-memory pool growth. */

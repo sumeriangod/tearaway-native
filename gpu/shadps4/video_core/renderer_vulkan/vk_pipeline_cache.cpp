@@ -616,8 +616,12 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
                                                      build->info.pgm_hash, build->permutation};
         // aln: the GPU thread waits until all guest reads and specialization are captured.
         const AlnPerfCounters::Scoped translation{AlnPerfCounters::Translation()};
-        build->ir.emplace(Shader::TranslateProgram(build->code, *build->pools, build->info,
-                                                   build->runtime, profile));
+        try {
+            build->ir.emplace(Shader::TranslateProgram(build->code, *build->pools, build->info,
+                                                       build->runtime, profile));
+        } catch (const Shader::SrtReadFault&) {
+            return false;
+        }
         build->spec = Shader::StageSpecialization(build->info, build->runtime, profile, binding);
         build->fetch.Capture(build->info);
         return true;
@@ -628,7 +632,8 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
         PhaseTimer waiting{g_aln_guest_wait_ns};
         capture_job.Wait();
     }
-    if (!capture_job.Poll()) {
+    const auto captured = capture_job.Poll();
+    if (!captured) {
         if (initial) {
             program.compilation_failed = true;
         } else {
@@ -638,6 +643,9 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
         LOG_ERROR(Render_Vulkan, "aln: shader {:#x}/{} capture failed: {}", params.hash,
                   permutation, capture_job.Error());
         return false;
+    }
+    if (!*captured) {
+        return false; // Transient SRT fault. Keep the shader eligible for another capture.
     }
     const bool queued = build->job.Start(*compiler, [this, build] {
         PhaseTimer compile{g_aln_async_ns};
@@ -815,8 +823,8 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
         auto& info = const_cast<Program*>(stage.program)->info;
         info.pgm_base = params.Base();
         info.user_data = params.user_data;
-        info.RefreshFlatBuf();
-        if (info.pgm_base != stage.pgm_base || info.flattened_ud_buf.size() != stage.flat_size ||
+        if (!info.RefreshFlatBuf() || info.pgm_base != stage.pgm_base ||
+            info.flattened_ud_buf.size() != stage.flat_size ||
             std::memcmp(info.flattened_ud_buf.data(), stage.flat,
                         stage.flat_size * sizeof(u32)) != 0) {
             return nullptr;
@@ -1280,7 +1288,7 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
 PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage hw_stage,
                                                 SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
-                                                Shader::Backend::Bindings& binding) {
+                                                Shader::Backend::Bindings& binding) try {
     auto runtime_info = BuildRuntimeInfo(sel, hw_stage, sw_stage);
     if (sel.worker) {
         // aln: draw-preparation worker: look up only, with the worker's own Info copy.
@@ -1296,19 +1304,21 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         auto& info = it_info->second;
         info.pgm_base = params.Base();
         info.user_data = params.user_data;
-        // The walk of resource tables and the fetch shader parse read guest memory through
-        // pointers in the registers; ahead of the GPU thread that memory may already be
-        // reused. A fault returns here (runtime_fault_recover) and the draw is left to the GPU
-        // thread. A jump out of the specialization leaks its partial allocations (rare).
+        if (!info.RefreshFlatBuf()) {
+            worker.failed = true;
+            return {};
+        }
+        // The speculative fetch shader parse may also read stale guest pointers.
+        sigjmp_buf* const outer = runtime_fault_recover;
         sigjmp_buf recover;
         if (sigsetjmp(recover, 0)) {
+            runtime_fault_recover = outer;
             worker.failed = true;
             return {};
         }
         runtime_fault_recover = &recover;
-        info.RefreshFlatBuf();
         auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
-        runtime_fault_recover = nullptr;
+        runtime_fault_recover = outer;
         const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
         if (it == program->modules.end()) {
             worker.failed = true;
@@ -1392,7 +1402,9 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     auto& info = program->info;
     info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
     info.user_data = params.user_data;
-    info.RefreshFlatBuf();
+    if (!info.RefreshFlatBuf()) {
+        return {};
+    }
     auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
 
     // aln: consecutive draws of a program almost always use the same permutation (last_used).
@@ -1435,6 +1447,9 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     sel.spv_hashes[spv_slot] = program->modules[perm_idx].spv_hash;
     return std::make_tuple(&program->info, module,
                            program->modules[perm_idx].spec.fetch_shader_data, perm_hash);
+} catch (const Shader::SrtReadFault&) {
+    // First translation of a program or permutation failed before SPIR-V emission.
+    return {};
 }
 
 std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule module,

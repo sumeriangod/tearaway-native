@@ -26,6 +26,12 @@ typedef struct {
 } AlnDiagGpu;
 
 int aln_boot_diag_enabled(void);
+/* Registered once by the loader before the watchdog starts. No guest arguments are recorded. */
+typedef struct {
+    uint64_t calls, previous;
+    const char *name;
+} AlnImportCount;
+void aln_boot_diag_set_imports(AlnImportCount *imports, size_t count);
 /* Starts the stall watchdog; does nothing unless enabled. */
 void aln_boot_diag_start(void);
 void aln_boot_diag_set_gpu_probe(void (*probe)(AlnDiagGpu *out));

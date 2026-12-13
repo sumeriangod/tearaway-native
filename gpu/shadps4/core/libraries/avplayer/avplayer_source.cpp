@@ -615,6 +615,10 @@ void AvPlayerSource::DemuxerThread(std::stop_token stop) {
 
 AvPlayerSource::AVFramePtr AvPlayerSource::ConvertVideoFrame(const AVFrame& frame) {
     auto nv12_frame = AVFramePtr{av_frame_alloc(), &ReleaseAVFrame};
+    if (!nv12_frame) {
+        LOG_ERROR(Lib_AvPlayer, "Could not allocate an NV12 frame.");
+        return nv12_frame;
+    }
     nv12_frame->best_effort_timestamp = frame.best_effort_timestamp;
     nv12_frame->pts = frame.pts;
     nv12_frame->pkt_dts = frame.pkt_dts < 0 ? 0 : frame.pkt_dts;
@@ -627,14 +631,20 @@ AvPlayerSource::AVFramePtr AvPlayerSource::ConvertVideoFrame(const AVFrame& fram
     nv12_frame->crop_left = frame.crop_left;
     nv12_frame->crop_right = frame.crop_right;
 
-    av_frame_get_buffer(nv12_frame.get(), 0);
+    const int allocation = av_frame_get_buffer(nv12_frame.get(), 0);
+    if (allocation < 0) {
+        LOG_ERROR(Lib_AvPlayer, "Could not allocate the NV12 image ({}x{}): {}", frame.width,
+                  frame.height, av_err2str(allocation));
+        return AVFramePtr{nullptr, &ReleaseAVFrame};
+    }
 
-    if (m_sws_context == nullptr) {
-        m_sws_context =
-            SWSContextPtr(sws_getContext(frame.width, frame.height, AVPixelFormat(frame.format),
-                                         nv12_frame->width, nv12_frame->height, AV_PIX_FMT_NV12,
-                                         SWS_FAST_BILINEAR, nullptr, nullptr, nullptr),
-                          &ReleaseSWSContext);
+    m_sws_context.reset(sws_getCachedContext(
+        m_sws_context.release(), frame.width, frame.height, AVPixelFormat(frame.format),
+        frame.width, frame.height, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr));
+    if (!m_sws_context) {
+        LOG_ERROR(Lib_AvPlayer, "Could not initialize NV12 conversion ({}x{}, format {}).",
+                  frame.width, frame.height, frame.format);
+        return AVFramePtr{nullptr, &ReleaseAVFrame};
     }
     const auto res = sws_scale(m_sws_context.get(), frame.data, frame.linesize, 0, frame.height,
                                nv12_frame->data, nv12_frame->linesize);
@@ -761,6 +771,14 @@ void AvPlayerSource::VideoDecoderThread(std::stop_token stop) {
                 if (!buffer.has_value()) {
                     // Video buffers queue was cleared. This means that player was stopped.
                     break;
+                }
+                const auto pitch = Common::AlignUp<u32>(up_frame->width, 64);
+                const auto height = Common::AlignUp<u32>(up_frame->height, 16);
+                if (size_t(pitch) * height * 3 / 2 > buffer->Size()) {
+                    LOG_ERROR(Lib_AvPlayer, "Decoded video frame exceeds the stream buffer ({}x{}).",
+                              up_frame->width, up_frame->height);
+                    m_state.OnError();
+                    return;
                 }
                 if (up_frame->format != AV_PIX_FMT_NV12) {
                     const auto nv12_frame = ConvertVideoFrame(*up_frame);

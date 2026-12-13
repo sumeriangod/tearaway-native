@@ -38,6 +38,7 @@ enum {
     BTN_L2=0x100, BTN_R2=0x200, BTN_L1=0x400, BTN_R1=0x800, BTN_TRIANGLE=0x1000, BTN_CIRCLE=0x2000,
     BTN_CROSS=0x4000, BTN_SQUARE=0x8000, BTN_TOUCHPAD=0x100000,
 };
+enum { SWIPE_FINGER_MAX=123, STICK_DRAW_FINGER=124, MOUSE_DRAW_FINGER=126 };
 typedef struct { uint16_t x, y; uint8_t id, reserve[3]; } PadTouch;
 typedef struct {
     uint32_t buttons;
@@ -78,6 +79,12 @@ typedef struct {
     bool used_press, clicked;
 } StickSwipe;
 typedef struct {
+    float x, y;
+    uint64_t previous_us;
+    uint8_t finger;
+    bool engaged, touching;
+} StickDraw;
+typedef struct {
     float yaw, pitch;
     uint64_t drop_until;
     bool held;
@@ -92,7 +99,11 @@ typedef struct {
     AlnNoClipReset noclip_reset;
     AlnPadDiag stick_diag;
     StickSwipe swipe;
+    StickDraw draw;
     MouseTilt mouse;
+    uint8_t mouse_finger;
+    bool mouse_touching;
+    float touch_start_x, touch_start_y;
     struct { float q[4]; uint64_t us; float yaw, pitch; } motion; /* see sample_motion */
 } PadSlot;
 static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
@@ -142,6 +153,10 @@ static uint8_t trigger(int16_t v) { int x=v>>7; return (uint8_t)(x<0 ? 0 : x>255
 static uint16_t touch_axis(float v, int max) {
     return (uint16_t)(v<=0.0f ? 0 : v>=1.0f ? max : (int)(v*max+0.5f));
 }
+static void touch_contact(PadData *d, uint8_t finger, float x, float y) {
+    d->touch_count=1;
+    d->touches[0]=(PadTouch){.x=touch_axis(x,1919),.y=touch_axis(y,942),.id=finger};
+}
 static void touch_click(PadData *d, int right) {
     d->buttons|=BTN_TOUCHPAD;
     d->touch_count=1;
@@ -173,7 +188,7 @@ static void sample_stick_swipe(StickSwipe *s, PadData *d) {
         const float length=sqrtf(length2);
         s->dx=x/length;
         s->dy=y/length;
-        s->finger=(uint8_t)(s->finger%127+1);
+        s->finger=(uint8_t)(s->finger%SWIPE_FINGER_MAX+1);
         s->used_press=true;
         s->started=0;
         s->phase=SWIPE_DRAWING;
@@ -186,13 +201,56 @@ static void sample_stick_swipe(StickSwipe *s, PadData *d) {
         if (!s->started) s->started=d->timestamp;
         const float progress=fminf(1.0f,(d->timestamp-s->started)/100000.0f);
         const float offset=(2.0f*progress-1.0f)*0.45f;
-        d->touch_count=1;
-        d->touches[0]=(PadTouch){.x=touch_axis(0.5f+s->dx*offset,1919),
-                                 .y=touch_axis(0.5f+s->dy*offset,942),.id=s->finger};
+        touch_contact(d,s->finger,0.5f+s->dx*offset,0.5f+s->dy*offset);
         if (progress>=1.0f) s->phase=SWIPE_LIFT;
     } else if (s->phase==SWIPE_LIFT) {
         s->phase=SWIPE_WAIT_CENTER;
     }
+}
+
+static float tilt_stick(uint8_t v) {
+    const float s=((float)v-128.0f)/127.0f;
+    return s>0.15f ? (s-0.15f)/0.85f : s<-0.15f ? (s+0.15f)/0.85f : 0.0f;
+}
+
+/* Hold the left stick click, then View, to lay down a finger. Keep the left stick clicked and
+ * release View to reposition between contacts. The old click and flick work without the modifier. */
+static bool sample_stick_draw(StickDraw *draw, StickSwipe *swipe, PadData *d) {
+    const uint32_t chord=BTN_L3|BTN_TOUCHPAD;
+    const uint32_t held=d->buttons & chord;
+    if (!draw->engaged) {
+        if (held!=chord || swipe->phase==SWIPE_DRAWING || swipe->phase==SWIPE_LIFT) return false;
+        draw->engaged=true;
+        if (!draw->finger) draw->x=draw->y=0.5f;
+        const bool lift_click=swipe->clicked;
+        *swipe=(StickSwipe){.finger=swipe->finger};
+        if (lift_click) {
+            d->buttons &= ~chord;
+            d->right_x=d->right_y=128;
+            return true;
+        }
+    }
+    d->buttons &= ~chord;
+    if (!(held & BTN_L3)) {
+        draw->touching=false;
+        draw->previous_us=0;
+        draw->engaged=held!=0; /* wait for View to be released so lifting never clicks */
+        return true;
+    }
+    const float step=draw->previous_us
+        ? fminf(0.05f,(d->timestamp-draw->previous_us)*1e-6f)*0.85f*alngpu_touch_sensitivity() : 0.0f;
+    draw->previous_us=d->timestamp;
+    draw->x=fminf(1.0f,fmaxf(0.0f,draw->x+tilt_stick(d->right_x)*step));
+    draw->y=fminf(1.0f,fmaxf(0.0f,draw->y+tilt_stick(d->right_y)*step));
+    d->right_x=d->right_y=128;
+    if (held & BTN_TOUCHPAD) {
+        if (!draw->touching) draw->finger=draw->finger==STICK_DRAW_FINGER ? STICK_DRAW_FINGER+1 : STICK_DRAW_FINGER;
+        touch_contact(d,draw->finger,draw->x,draw->y);
+        draw->touching=true;
+    } else {
+        draw->touching=false;
+    }
+    return true;
 }
 
 static bool gamepad_assigned(SDL_JoystickID id) {
@@ -243,6 +301,7 @@ static void refresh_gamepads(void) {
         slots[i].gamepad=NULL;
         if (i==0) atomic_store_explicit(&player_one_xbox, false, memory_order_relaxed);
         slots[i].swipe=(StickSwipe){0};
+        slots[i].draw=(StickDraw){0};
         slots[i].options_shortcut=(AlnShortcutLatch){0};
         aln_noclip_reset_init(&slots[i].noclip_reset);
         aln_pad_diag_reset(&slots[i].stick_diag);
@@ -405,6 +464,7 @@ static void sample_host(int slot, PadData *d) {
     uint32_t hidden=g ? options_shortcut_hidden(slot,g) : 0;
     if (alngpu_overlay_captures_input()) {
         slots[slot].swipe=(StickSwipe){0};
+        slots[slot].draw=(StickDraw){0};
         return;
     }
     const bool *k=slot==0 && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
@@ -451,7 +511,7 @@ static void sample_host(int slot, PadData *d) {
                 }
             }
             if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
-        } else if (!slots[slot].hold_after_capture) {
+        } else if (!slots[slot].hold_after_capture && !sample_stick_draw(&slots[slot].draw,&slots[slot].swipe,d)) {
             sample_stick_swipe(&slots[slot].swipe,d);
         }
     }
@@ -621,12 +681,18 @@ static void sample_player1_scripts(PadData *d) {
     read_inject();
     replay_sample(d);
     d->buttons|=injected.buttons;
-    if (injected.touch_side>=0) touch_click(d,injected.touch_side);
-    else if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
     if (injected.buttons & BTN_L2) d->l2=255;
     if (injected.buttons & BTN_R2) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
+    // Let ALN_PAD_FILE exercise the same L3 + View drawing gesture as an Xbox pad.
+    static StickDraw draw;
+    static StickSwipe swipe;
+    const uint32_t chord=BTN_L3|BTN_TOUCHPAD;
+    if ((draw.engaged || (injected.buttons & chord)==chord) &&
+        sample_stick_draw(&draw,&swipe,d)) return;
+    if (injected.touch_side>=0) touch_click(d,injected.touch_side);
+    else if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
 }
 
 /* Motion (Tearaway aims its Guiding Light by tilting the controller). libScePad and SDL share the axes: x right,
@@ -660,9 +726,26 @@ static bool sample_guiding_mouse(PadSlot *s, PadData *d) {
     set_tilt(d,s->mouse.yaw,s->mouse.pitch);
     return true;
 }
-static float tilt_stick(uint8_t v) {
-    const float s=((float)v-128.0f)/127.0f;
-    return s>0.15f ? (s-0.15f)/0.85f : s<-0.15f ? (s+0.15f)/0.85f : 0.0f;
+
+static void sample_mouse_touch(PadSlot *s, PadData *d) {
+    float x, y;
+    if (s->hold_after_capture || d->touch_count || !alngpu_touch_mouse(&x,&y)) {
+        s->mouse_touching=false;
+        return;
+    }
+    if (!s->mouse_touching) {
+        s->mouse_finger=s->mouse_finger==MOUSE_DRAW_FINGER ? MOUSE_DRAW_FINGER+1 : MOUSE_DRAW_FINGER;
+        s->touch_start_x=x;
+        s->touch_start_y=y;
+    }
+    // Scale movement around the first contact so taps still land under the pointer.
+    const float gain=alngpu_touch_sensitivity();
+    if (gain!=1.0f) {
+        x=s->touch_start_x+(x-s->touch_start_x)*gain;
+        y=s->touch_start_y+(y-s->touch_start_y)*gain;
+    }
+    touch_contact(d,s->mouse_finger,x,y);
+    s->mouse_touching=true;
 }
 /* A gyro (DS4, DualSense, Switch Pro) is integrated since scePadResetOrientation. Pads without one, and the
  * keyboard, tilt a virtual controller with the right stick while L2 or R2 is held: up to 90 degrees a second, within
@@ -685,6 +768,8 @@ static void sample_motion(int slot, PadData *d) {
     SDL_Gamepad *g=s->gamepad;
     float gyro[3], accel[3];
     if (g && SDL_GamepadSensorEnabled(g,SDL_SENSOR_GYRO) && SDL_GetGamepadSensorData(g,SDL_SENSOR_GYRO,gyro,3)) {
+        const float gain=alngpu_gyro_sensitivity();
+        for (int i=0;i<3;++i) gyro[i]*=gain;
         float *q=s->motion.q;
         const float h=0.5f*dt, x=q[0], y=q[1], z=q[2], w=q[3]; /* q' = q + q*(gyro,0)*dt/2, body rates */
         q[0]+=h*( w*gyro[0]+y*gyro[2]-z*gyro[1]);
@@ -724,9 +809,13 @@ static void sample(int slot, PadData *d) {
     if (alngpu_overlay_captures_input()) {
         s->hold_after_capture=1;
         s->mouse=(MouseTilt){0};
+        s->mouse_touching=false;
         return;
     }
-    if (slot==0) sample_player1_scripts(d);
+    if (slot==0) {
+        sample_player1_scripts(d);
+        sample_mouse_touch(s,d);
+    }
     sample_motion(slot,d);
     if (s->hold_after_capture) {
         if (d->buttons) {
@@ -788,7 +877,9 @@ static ABI int32_t pad_close(int32_t handle) {
     pthread_mutex_lock(&lock);
     slots[slot].opened=false;
     slots[slot].swipe=(StickSwipe){0};
+    slots[slot].draw=(StickDraw){0};
     slots[slot].mouse=(MouseTilt){0};
+    slots[slot].mouse_touching=false;
     pthread_mutex_unlock(&lock);
     return 0;
 }

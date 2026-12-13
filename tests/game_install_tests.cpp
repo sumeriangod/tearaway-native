@@ -86,23 +86,28 @@ const GameBuild& Build(std::string_view folder, std::span<const GameBuild> build
 
 void TestProfile() {
     const auto builds = SupportedBuilds();
-    CHECK(builds.size() == 6);
+    CHECK(builds.size() == 7);
     const GameBuild& tearaway = Build("CUSA00562-1.04");
+    const GameBuild& tearaway_eu_base = Build("CUSA00562-1.00");
     const GameBuild& tearaway_us_base = Build("CUSA01607-1.00");
     const GameBuild& tearaway_us = Build("CUSA01607-1.04");
     const GameBuild& eu100 = Build("CUSA00062-1.00");
     const GameBuild& eu106 = Build("CUSA00062-1.06");
     const GameBuild& kr100 = Build("CUSA04430-1.00");
-    CHECK(TearawayBuilds().size() == 3 && &TearawayBuilds().front() == &tearaway &&
-          &TearawayBuilds()[1] == &tearaway_us_base &&
+    CHECK(TearawayBuilds().size() == 4 && &TearawayBuilds().front() == &tearaway &&
+          &TearawayBuilds()[1] == &tearaway_eu_base && &TearawayBuilds()[2] == &tearaway_us_base &&
           &TearawayBuilds().back() == &tearaway_us);
     CHECK(tearaway.tearaway_display != nullptr);
+    CHECK(tearaway_eu_base.tearaway_display != nullptr &&
+          tearaway_eu_base.tearaway_display == tearaway_us_base.tearaway_display);
+    CHECK(tearaway_eu_base.scene_scale && tearaway_us_base.scene_scale);
     for (const auto& resolution : aln_resolutions) {
         const std::string_view key = resolution.key;
         const bool offered = key == "native" || key == "1440p" || key == "4K";
         CHECK((RenderResolutionName(&tearaway, resolution) != nullptr) == offered);
         CHECK((RenderResolutionName(&tearaway_us, resolution) != nullptr) == offered);
-        CHECK((RenderResolutionName(&tearaway_us_base, resolution) != nullptr) == (key == "native"));
+        CHECK((RenderResolutionName(&tearaway_eu_base, resolution) != nullptr) == offered);
+        CHECK((RenderResolutionName(&tearaway_us_base, resolution) != nullptr) == offered);
         CHECK(RenderResolutionName(&eu106, resolution) && RenderResolutionName(&eu100, resolution) &&
               RenderResolutionName(&kr100, resolution));
     }
@@ -112,10 +117,15 @@ void TestProfile() {
     CHECK(BuildMetadataText(tearaway) == "APP_VER 1.00 \xC2\xB7 VERSION 1.04");
     const std::string complete = PackageSfo(tearaway.title_id, tearaway.content_id, "gd", "01.00", "01.04");
     CHECK(CheckPackageIdentity(complete, TearawayBuilds()).build == &tearaway);
+    const std::string eu_base = PackageSfo(tearaway_eu_base.title_id, tearaway_eu_base.content_id, "gd", "01.00", "01.00");
+    CHECK(CheckPackageIdentity(eu_base, TearawayBuilds()).build == &tearaway_eu_base);
+    CHECK(CheckSfoIdentity(eu_base, TearawayBuilds()).build == &tearaway_eu_base);
+    CHECK(SupportsAspectRatio(&tearaway_eu_base, aln_aspect_ratios[aln_aspect_index("21:9")]));
+    CHECK(std::string_view(tearaway_eu_base.eboot_sha256) == tearaway_us_base.eboot_sha256);
     const std::string us_base = PackageSfo(tearaway_us_base.title_id, tearaway_us_base.content_id, "gd", "01.00", "01.00");
     CHECK(CheckPackageIdentity(us_base, TearawayBuilds()).build == &tearaway_us_base);
     CHECK(CheckSfoIdentity(us_base, TearawayBuilds()).build == &tearaway_us_base);
-    CHECK(!SupportsAspectRatio(&tearaway_us_base, aln_aspect_ratios[aln_aspect_index("21:9")]));
+    CHECK(SupportsAspectRatio(&tearaway_us_base, aln_aspect_ratios[aln_aspect_index("21:9")]));
     const std::string extracted_update = PackageSfo(tearaway_us.title_id, tearaway_us.content_id, "gp", "01.04", "01.00");
     CHECK(CheckSfoIdentity(extracted_update, TearawayBuilds()).build == &tearaway_us);
     CHECK(CheckPackageIdentity(extracted_update, TearawayBuilds()).state != GameFileState::kValid);
@@ -139,7 +149,8 @@ void TestProfile() {
     CHECK(eu106.frame_rate->offset != eu100.frame_rate->offset);
     CHECK(eu106.resolution_sites[2].offset != eu100.resolution_sites[2].offset);
     CHECK(eu100.frame_rate != nullptr && kr100.frame_rate != nullptr);
-    CHECK(SupportedBuildsText() == "CUSA00562 1.04 \xC2\xB7 EUR, CUSA01607 1.00 \xC2\xB7 USA and CUSA01607 1.04 \xC2\xB7 USA");
+    CHECK(SupportedBuildsText() == "CUSA00562 1.04 \xC2\xB7 EUR, CUSA00562 1.00 \xC2\xB7 EUR, "
+                                   "CUSA01607 1.00 \xC2\xB7 USA and CUSA01607 1.04 \xC2\xB7 USA");
     CHECK(BuildDisplayName(kr100) == "CUSA04430 1.00 \xC2\xB7 ASIA/KR");
     CHECK(SupportedBuildsText().find("CUSA04181") == std::string::npos);
     // Only 1.06 has a complete package, and it carries no executable of its own: the build's eboot.bin is the proof.
@@ -589,6 +600,35 @@ void TestCompletePackageInstall(const fs::path& scratch) {
     CHECK(InstalledUpdatesOf(roots, kTestTitle, builds).size() == 1);
     std::error_code ec;
     RemoveFixtureTree(root, ec);
+}
+
+void TestTearawayExecutableMismatch(const fs::path& scratch) {
+    GameBuild builds[] = {Build("CUSA00562-1.04"), Build("CUSA01607-1.04")};
+    const std::string eu_eboot = "synthetic EU executable";
+    const std::string eu_sha = Sha256(eu_eboot);
+    builds[0].eboot_sha256 = eu_sha.c_str();
+    const GameBuild& usa = builds[1];
+
+    const fs::path root = scratch / "tearaway-executable-mismatch";
+    const GameRoots roots{root / "prepared", root / "image"};
+    const fs::path source = root / "source";
+    WriteGameFolder(source, usa);
+    for (const char* path : usa.data_files) {
+        Write(source / path, "file");
+    }
+    Write(source / "eboot.bin", eu_eboot);
+    const auto source_before = Tree(source);
+
+    const InstallResult result = InstallFromFolder(source, roots, {}, builds);
+    CHECK(result.status == InstallStatus::kUnsupportedBuild);
+    CHECK(DescribeInstall(result).text.find(usa.label) != std::string::npos);
+    const auto logged = [&](const std::string& line) {
+        return std::find(result.diagnostics.begin(), result.diagnostics.end(), line) != result.diagnostics.end();
+    };
+    CHECK(logged("Installation: received eboot.bin SHA-256 " + eu_sha));
+    CHECK(logged(std::string("Installation: expected eboot.bin SHA-256 for ") + usa.label + " is " + usa.eboot_sha256));
+    CHECK(logged(std::string("Installation: received eboot.bin matches ") + builds[0].label));
+    CHECK(Tree(source) == source_before && !fs::exists(roots.prepared) && !fs::exists(roots.image));
 }
 
 // The installation's provenance decides the update actions, whatever the runtime build: an update laid over its base is
@@ -1471,6 +1511,7 @@ int main() {
     TestFailedInstallKeepsGame(scratch);
     TestVersionRefreshAndRemoval(scratch);
     TestCompletePackageInstall(scratch);
+    TestTearawayExecutableMismatch(scratch);
     TestInstallLineage(scratch);
     TestVersionManagement(scratch);
     TestInterruptedInstallRecovery(scratch);

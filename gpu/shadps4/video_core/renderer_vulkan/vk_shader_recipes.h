@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -60,6 +61,7 @@ void RecordSlot(u64 key, const Shader::StageSpecialization& spec);
 
 struct Catalog {
     u64 digest{};
+    size_t elf_offset_delta{};
     std::vector<std::string> sources;
     std::vector<std::vector<u8>> shaders;
     std::vector<std::vector<u8>> pipelines;
@@ -68,7 +70,7 @@ struct Catalog {
 using StageSlots = std::unordered_map<u64, u64>;
 
 void SetGameDirectory(const char* root);
-std::optional<Catalog> LoadCatalog();
+std::optional<Catalog> LoadCatalog(std::string_view version);
 StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
                               bool merge, const std::function<void()>& progress);
 

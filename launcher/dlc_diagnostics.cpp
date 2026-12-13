@@ -170,8 +170,11 @@ std::vector<std::string> BuildUnknownDlcDiagnostics(const DlcDiagnosticInput& in
 
     const std::string_view expected_title =
         !input.expected_title_id.empty() ? std::string_view(input.expected_title_id) : std::string_view(kDlcTitleId);
-    const std::string_view source_title = IsTearawayTitle(expected_title) ? kTearawayDlcSourceTitleId : expected_title;
-    const std::string_view expected_prefix = ExpectedDlcContentPrefix(expected_title);
+    std::string_view source_title = IsTearawayTitle(expected_title) ? kTearawayDlcSourceTitleId : expected_title;
+    if (!ExpectedDlcContentPrefix(expected_title, title_id).empty()) {
+        source_title = title_id;
+    }
+    const std::string_view expected_prefix = ExpectedDlcContentPrefix(expected_title, source_title);
     const bool category_is_ac = category == "ac";
     const bool title_matches = title_id == source_title;
     const bool prefix_matches = !expected_prefix.empty() && effective_cid.size() == 36 &&
@@ -181,7 +184,7 @@ std::vector<std::string> BuildUnknownDlcDiagnostics(const DlcDiagnosticInput& in
         FindDlcByContentId(effective_cid, expected_title);
     const bool cataloged = catalog_match != nullptr && title_matches &&
                            label == catalog_match->label &&
-                           (input.header_content_id.empty() || input.header_content_id == catalog_match->content_id);
+                           (input.header_content_id.empty() || input.header_content_id == effective_cid);
 
     out.AddRaw("Catalog comparison:");
     out.Add("  expected title: %.*s", static_cast<int>(source_title.size()), source_title.data());

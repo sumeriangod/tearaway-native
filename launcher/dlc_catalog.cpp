@@ -6,6 +6,9 @@
 namespace aln {
 namespace {
 
+constexpr std::string_view kTearawayEuDlcPrefix = "EP9000-" TEARAWAY_TITLE_ID "_00-";
+constexpr std::string_view kTearawayUsDlcPrefix = "UP9000-" TEARAWAY_US_TITLE_ID "_00-";
+
 constexpr std::array<DlcProfile, kDlcCatalogCount + 3> kDlcCatalog = {{
     {"Weapons Supply Pack", kDlcTitleId, "EP9000-CUSA00062_00-ANALLWEAPONS0001", "ANALLWEAPONS0001", kDlcRequiredVersion, false},
     {"Lava Bullet Colour", kDlcTitleId, "EP9000-CUSA00062_00-ANBULLETCOLOR001", "ANBULLETCOLOR001", kDlcRequiredVersion, false},
@@ -29,11 +32,11 @@ constexpr std::array<DlcProfile, kDlcCatalogCount + 3> kDlcCatalog = {{
     {"Commando Voice", kDlcTitleId, "EP9000-CUSA00062_00-ANCOMMSMSGPACK01", "ANCOMMSMSGPACK01", kDlcRequiredVersion, false},
     {"DLC Season Pass", kDlcTitleId, "EP9000-CUSA00062_00-ANSEASONPASS0000", "ANSEASONPASS0000", kDlcRequiredVersion, true},
     {"Tearaways for the Holidays", kTearawayDlcTitleId, "UP9000-CUSA01607_00-HOLIDAYPACK00000",
-     "HOLIDAYPACK00000", kTearawayDlcRequiredVersion, false},
+     "HOLIDAYPACK00000", kTearawayFullDlcVersion, false},
     {"The Pop-Up Pack", kTearawayDlcTitleId, "UP9000-CUSA01607_00-POPUPPACK0000000",
-     "POPUPPACK0000000", kTearawayDlcRequiredVersion, false},
+     "POPUPPACK0000000", "1.00", false},
     {"The Torn-Away Pack", kTearawayDlcTitleId, "UP9000-CUSA01607_00-TORNAWAYPACK0000",
-     "TORNAWAYPACK0000", kTearawayDlcRequiredVersion, false},
+     "TORNAWAYPACK0000", "1.00", false},
 }};
 
 static_assert(std::count_if(kDlcCatalog.begin(), kDlcCatalog.end(), [](const DlcProfile& p) { return p.bundle; }) ==
@@ -50,6 +53,9 @@ std::span<const DlcProfile> DlcCatalog(std::string_view title_id) {
 }
 
 const DlcProfile* FindDlcByContentId(std::string_view content_id, std::string_view title_id) {
+    if ((title_id.empty() || title_id == kTearawayDlcTitleId) && content_id.starts_with(kTearawayEuDlcPrefix)) {
+        return FindDlcByLabel(kTearawayDlcTitleId, content_id.substr(kTearawayEuDlcPrefix.size()));
+    }
     const auto catalog = title_id.empty() ? std::span<const DlcProfile>{kDlcCatalog} : DlcCatalog(title_id);
     for (const DlcProfile& profile : catalog) {
         if (content_id == profile.content_id) {
@@ -88,14 +94,24 @@ bool TitleHasCatalogDlc(std::string_view title_id) {
     return !DlcCatalog(title_id).empty();
 }
 
-bool BuildSupportsDlc(std::string_view title_id, std::string_view version) {
-    const auto catalog = DlcCatalog(title_id);
-    return !catalog.empty() && version == catalog.front().minimum_version;
+bool SupportsDlcPack(const DlcProfile& pack, std::string_view version) {
+    return !pack.bundle && (version == pack.minimum_version ||
+                            (IsTearawayTitle(pack.title_id) && version == kTearawayFullDlcVersion));
 }
 
-std::string_view ExpectedDlcContentPrefix(std::string_view title_id) {
-    const auto catalog = DlcCatalog(title_id);
-    return catalog.empty() ? std::string_view{} : std::string_view(catalog.front().content_id).substr(0, 20);
+bool BuildSupportsDlc(std::string_view title_id, std::string_view version) {
+    return std::ranges::any_of(DlcCatalog(title_id),
+                               [version](const DlcProfile& pack) { return SupportsDlcPack(pack, version); });
+}
+
+std::string_view ExpectedDlcContentPrefix(std::string_view title_id, std::string_view source_title_id) {
+    if (IsTearawayTitle(title_id) && source_title_id == kTearawayDlcSourceTitleId) {
+        return kTearawayUsDlcPrefix;
+    }
+    if (title_id == kTearawayDlcTitleId && source_title_id == kTearawayDlcTitleId) {
+        return kTearawayEuDlcPrefix;
+    }
+    return title_id == kDlcTitleId && source_title_id == kDlcTitleId ? kDlcContentPrefix : std::string_view{};
 }
 
 } // namespace aln

@@ -197,6 +197,26 @@ static void test_stall_on_gpu_during_explosion(void) {
     CHECK(strstr(log, "BootDiag: guest flips resumed 6000 ms after the last one (snapshot 1; checked once a second)\n") != NULL);
 }
 
+static void test_import_counts(void) {
+    char log[2048];
+    AlnImportCount entries[3] = {{.name="scePadReadState"}, {0}, {.name="sceAudioOutOutput"}};
+    aln_boot_diag_set_imports(entries, 3);
+    aln_boot_diag_watch_reset(now);
+    capture_begin();
+    entries[0].calls = 5;
+    aln_boot_diag_poll(now += 1000);
+    CHECK(entries[0].previous == 0);
+    aln_boot_diag_poll(now += 1000);
+    entries[0].calls += 2;
+    entries[2].calls = 1;
+    aln_boot_diag_poll(now += 2000);
+    capture_end(log, sizeof(log));
+    CHECK(count(log, "PS4 calls:") == 2);
+    CHECK(strstr(log, "new:0/scePadReadState+5") != NULL);
+    CHECK(strstr(log, " 0/scePadReadState+2 new:2/sceAudioOutOutput+1") != NULL);
+    aln_boot_diag_set_imports(NULL, 0);
+}
+
 /* Six snapshots at most, each resume reported once; then the watchdog stops and a seventh stall prints nothing. */
 static void test_snapshots_bounded(void) {
     char log[32768];
@@ -251,6 +271,7 @@ static void test_flip_wait_timeout_reports_at_once(void) {
     aln_boot_diag_wait_timeout(now, 0x40002, 2400000, aln_boot_diag_flips()); /* not the flip queue */
     aln_boot_diag_wait_timeout(now, FLIP_QUEUE, 2400000, 0); /* before the first guest flip */
     capture_end(log, sizeof(log));
+    CHECK(probe_calls == 1); /* Only the long wait on the other queue needs classification. */
     CHECK(log[0] == 0);
 
     play_second();
@@ -313,6 +334,7 @@ int main(void) {
     test_stall_inside_save_commit();
     test_stall_on_gpu_during_explosion();
     test_snapshots_bounded();
+    test_import_counts();
     hook_begin = aln_boot_diag_flips;
     test_flip_wait_timeout_reports_at_once();
     CHECK(aln_test_temp_remove(&fixture, ALN_SOURCE_DIR));

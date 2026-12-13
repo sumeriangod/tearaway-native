@@ -49,6 +49,16 @@ int alngpu_guiding_mouse(float *yaw, float *pitch) {
     *pitch=mouse_pitch;
     return mouse_held;
 }
+static bool mouse_touch_held;
+static float mouse_touch_x, mouse_touch_y;
+static float touch_gain=1.0f, gyro_gain=1.0f;
+float alngpu_touch_sensitivity(void) { return touch_gain; }
+float alngpu_gyro_sensitivity(void) { return gyro_gain; }
+int alngpu_touch_mouse(float *x, float *y) {
+    *x=mouse_touch_x;
+    *y=mouse_touch_y;
+    return mouse_touch_held;
+}
 uint32_t alngpu_options_shortcut_buttons(void) { return aln_options_shortcut(options_shortcut)->buttons; }
 static int visual_diag_key=SDL_SCANCODE_F3;
 int alngpu_visual_diag_key(void) { return visual_diag_key; }
@@ -127,7 +137,7 @@ static uint32_t buttons(int32_t handle, uint8_t *connected) {
     return b;
 }
 
-typedef struct { uint32_t buttons; uint8_t r2; float orientation[4]; } AimSample;
+typedef struct { uint32_t buttons; uint8_t r2; float orientation[4], angular_velocity[3]; } AimSample;
 
 static AimSample read_aim(int32_t handle) {
     uint8_t data[120]={0};
@@ -135,6 +145,7 @@ static AimSample read_aim(int32_t handle) {
     AimSample sample={.r2=data[9]};
     memcpy(&sample.buttons,data,sizeof(sample.buttons));
     memcpy(sample.orientation,data+12,sizeof(sample.orientation));
+    memcpy(sample.angular_velocity,data+40,sizeof(sample.angular_velocity));
     return sample;
 }
 
@@ -147,6 +158,9 @@ static void gyro_reset_test(Virtual device, int32_t handle) {
     CHECK(read_aim(handle).orientation[1]>0.01f);
 
     const Handle reset=(Handle)pad("scePadResetOrientation");
+    gyro_gain=0.5f;
+    CHECK(read_aim(handle).angular_velocity[1]==0.5f);
+    gyro_gain=1.0f;
     CHECK(reset(0)==(int32_t)0x80920003);
     CHECK(reset(handle)==0);
     const AimSample centered=read_aim(handle);
@@ -273,6 +287,81 @@ static void swipe_tests(Virtual v, int32_t handle) {
     CHECK(sample.count==1 && (sample.buttons & BTN_TOUCHPAD));
     press(v,SDL_GAMEPAD_BUTTON_BACK,false);
     CHECK(read_touch(handle).count==0);
+}
+
+static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2) {
+    mouse_touch_held=true;
+    mouse_touch_x=0.25f;
+    mouse_touch_y=0.75f;
+    TouchSample first=read_touch(p1);
+    CHECK(first.count==1 && first.x==480 && first.y==707 && !(first.buttons & BTN_TOUCHPAD));
+    CHECK(read_touch(p2).count==0);
+    mouse_touch_x=0.75f;
+    mouse_touch_y=0.25f;
+    TouchSample moved=read_touch(p1);
+    CHECK(moved.count==1 && moved.id==first.id && moved.x==1439 && moved.y==236);
+    mouse_touch_held=false;
+    CHECK(read_touch(p1).count==0);
+    touch_gain=0.5f;
+    mouse_touch_held=true;
+    first=read_touch(p1);
+    CHECK(first.x==1439 && first.id!=moved.id);
+    mouse_touch_x=0.25f;
+    mouse_touch_y=0.75f;
+    moved=read_touch(p1);
+    CHECK(moved.x==960 && moved.y==471);
+    touch_gain=1.0f;
+    mouse_touch_held=false;
+    CHECK(read_touch(p1).count==0);
+    mouse_touch_held=true;
+    CHECK(read_touch(p1).id!=first.id);
+    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    TouchSample click=read_touch(p1);
+    CHECK(click.count==1 && click.x==480 && (click.buttons & BTN_TOUCHPAD));
+    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    CHECK(read_touch(p1).count==1);
+    overlay_captures=1;
+    CHECK(read_touch(p1).count==0);
+    overlay_captures=0;
+    mouse_touch_held=false;
+    CHECK(read_touch(p1).count==0);
+
+    press(v,SDL_GAMEPAD_BUTTON_LEFT_STICK,true);
+    CHECK((read_touch(p1).buttons & BTN_L3)!=0);
+    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    first=read_touch(p1);
+    CHECK(first.count==1 && first.x==960 && first.y==471 && !(first.buttons & (BTN_TOUCHPAD|BTN_L3)));
+    right_stick(v,32767,0);
+    SDL_Delay(30);
+    moved=read_touch(p1);
+    CHECK(moved.count==1 && moved.id==first.id && moved.x>first.x && moved.y==first.y && moved.rx==128);
+    right_stick(v,0,-32768);
+    SDL_Delay(135); /* a freehand stroke is still held after the old swipe would have lifted */
+    TouchSample turned=read_touch(p1);
+    CHECK(turned.count==1 && turned.id==first.id && turned.x==moved.x && turned.y<moved.y && turned.ry==128);
+    right_stick(v,0,0);
+    moved=read_touch(p1);
+    CHECK(moved.count==1 && moved.x==turned.x && moved.y==turned.y);
+
+    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    CHECK(read_touch(p1).count==0);
+    right_stick(v,-32768,0);
+    SDL_Delay(30);
+    CHECK(read_touch(p1).count==0);
+    right_stick(v,0,0);
+    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    moved=read_touch(p1);
+    CHECK(moved.count==1 && moved.id!=first.id && moved.x<turned.x && moved.y==turned.y);
+    press(v,SDL_GAMEPAD_BUTTON_LEFT_STICK,false);
+    moved=read_touch(p1);
+    CHECK(moved.count==0 && !(moved.buttons & BTN_TOUCHPAD));
+    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    CHECK(read_touch(p1).count==0);
+
+    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    CHECK((read_touch(p1).buttons & BTN_TOUCHPAD)!=0);
+    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    CHECK(read_touch(p1).count==0);
 }
 
 static int sign(int v) { return v>0 ? 1 : v<0 ? -1 : 0; }
@@ -1188,6 +1277,7 @@ int main(int argc, char **argv) {
     guiding_mouse_tests(p1,p2);
     options_shortcut_tests(a,p1,b,p2);
     swipe_tests(a,p1);
+    touch_draw_tests(a,p1,p2);
     /* A real touch surface and the camera stick remain independent, including during a click. */
     CHECK(SDL_SetJoystickVirtualTouchpad(d.joystick,0,0,true,0.25f,0.75f,1.0f));
     right_stick(d,32767,0);

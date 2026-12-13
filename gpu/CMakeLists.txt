@@ -151,10 +151,11 @@ add_library(alngpu STATIC ${VIDEO_CORE} ${RECOMPILER} ${COMMON} ${SHIM_SOURCES}
     third_party/imgui/backends/imgui_impl_vulkan.cpp
     third_party/imgui/backends/imgui_impl_opengl3.cpp)
 add_dependencies(alngpu host_shaders)
-set(SHADER_CATALOG "${CMAKE_CURRENT_SOURCE_DIR}/shader_recipes/CUSA00562-1.04.bin")
+set(SHADER_CATALOG_100 "${CMAKE_CURRENT_SOURCE_DIR}/shader_recipes/CUSA00562-1.00.bin")
+set(SHADER_CATALOG_104 "${CMAKE_CURRENT_SOURCE_DIR}/shader_recipes/CUSA00562-1.04.bin")
 set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_shader_recipes.cpp PROPERTIES
-    COMPILE_DEFINITIONS "TEARAWAY_SHADER_CATALOG=\"${SHADER_CATALOG}\""
-    OBJECT_DEPENDS "${SHADER_CATALOG}")
+    COMPILE_DEFINITIONS "TEARAWAY_SHADER_CATALOG_100=\"${SHADER_CATALOG_100}\";TEARAWAY_SHADER_CATALOG_104=\"${SHADER_CATALOG_104}\""
+    OBJECT_DEPENDS "${SHADER_CATALOG_100};${SHADER_CATALOG_104}")
 target_include_directories(alngpu PRIVATE shim shadps4 ../src ${SHADER_INCLUDE} third_party/gcn/include
     third_party/half/include third_party/imgui third_party/imgui/backends third_party/xbyak)
 target_compile_definitions(alngpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG IMGUI_IMPL_VULKAN_NO_PROTOTYPES

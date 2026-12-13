@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Tearaway 1.04 startup recipe catalog from one cache and its recordings."""
+"""Build a Tearaway startup recipe catalog from one game build's cache and recordings."""
 
 import argparse
 from pathlib import Path
@@ -11,6 +11,42 @@ CAPTURE_VERSION = 3
 CATALOG_VERSION = 4
 CODE_SEARCH = struct.Struct("<IIQ16s")
 CODE_LOCATION = struct.Struct("<IIIIQ")
+
+
+def seal_pipeline(body):
+    checksum = 0xCBF29CE484222325
+    for octet in body:
+        checksum = ((checksum ^ octet) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return bytes(body) + struct.pack("<4sIQ", b"ALNB", len(body), checksum)
+
+
+def pipeline_entry(blob):
+    """Keep inactive storage out of the distributed Windows x64 pipeline catalog."""
+    if len(blob) < 24 or seal_pipeline(blob[:-16]) != blob:
+        raise ValueError("invalid pipeline checksum")
+    version, compute = struct.unpack_from("<II", blob)
+    if version != 11 or compute not in (0, 1):
+        raise ValueError("unsupported pipeline layout")
+    if compute:
+        return blob
+
+    # GraphicsPipeline::SerializationSupport writes three full static_vectors,
+    # even with dynamic vertex input. Only the active elements and size are used.
+    body = bytearray(blob[:-16])
+    if len(body) < 1600:
+        raise ValueError("truncated graphics pipeline")
+    offset = 8 + 352  # header and GraphicsPipelineKey
+    for stride in (16, 12, 8):
+        end = offset + 32 * stride
+        count, = struct.unpack_from("<Q", body, end)
+        if count > 32:
+            raise ValueError("invalid vertex input count")
+        body[offset + count * stride:end] = bytes((32 - count) * stride)
+        offset = end + 8
+    if struct.unpack_from("<I", body, offset)[0] != 24:
+        raise ValueError("unexpected multisample state layout")
+    body[offset + 4:offset + 8] = bytes(4)  # alignment before pNext
+    return seal_pipeline(body)
 
 
 def locate_code(search, sources):
@@ -60,7 +96,7 @@ def build_catalog(game, cache, recordings):
     if not captured:
         raise ValueError("the recording directories contain no shaders")
     shaders = [shader_entry(path, sources, slots) for _, path in sorted(captured.items())]
-    pipelines = [path.read_bytes() for path in sorted(cache.glob("*.key"))]
+    pipelines = [pipeline_entry(path.read_bytes()) for path in sorted(cache.glob("*.key"))]
     if not pipelines:
         raise ValueError("the recorded cache contains no pipelines")
 

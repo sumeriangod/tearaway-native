@@ -305,6 +305,24 @@ struct Session {
 void TestOptionsChoice() {
     using namespace AlnOptions;
     {
+        const auto path = WriteSettings("ps4-trace.ini", "");
+        CHECK(!aln_trace_imports(path.c_str()));
+        WriteSettings("ps4-trace.ini", "trace_ps4_calls=1\n");
+        CHECK(aln_trace_imports(path.c_str()));
+        WriteSettings("ps4-trace.ini", "detailed_logging=0\ntrace_ps4_calls=1\n");
+        CHECK(!aln_trace_imports(path.c_str()));
+    }
+    {
+        Session game("input-sensitivity.ini", "gyro_sensitivity=0\ntouch_sensitivity=125\n");
+        Options options(game.values);
+        CHECK(game.values.gyro_sensitivity == 100 && game.values.touch_sensitivity == 125);
+        CHECK(!options.Choose(Id::TouchSensitivity, "201").changed);
+        CHECK(options.Choose(Id::GyroSensitivity, "50").changed && !options.RestartPending());
+        CHECK(options.Choose(Id::TouchSensitivity, "200").changed && !options.RestartPending());
+        CHECK(game.values.gyro_sensitivity == 50 && game.values.touch_sensitivity == 200);
+        CHECK(ValueOf("gyro_sensitivity", game.path) == "50" && ValueOf("touch_sensitivity", game.path) == "200");
+    }
+    {
         Session game("menu-original.ini", "");
         Options options(game.values);
         CHECK(options.Shown(Id::FrameRate) == "30" && !options.RestartPending());

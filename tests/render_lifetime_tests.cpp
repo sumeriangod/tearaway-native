@@ -20,13 +20,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#else
-#include <sys/ucontext.h>
 #endif
 
 #include "aln_log_repeat.h"
+#include "aln_toggles.h"
 #include "common/lru_cache.h"
-#include "core/signals.h"
 #include "shader_recompiler/ir/passes/srt.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -38,6 +36,10 @@
 // Normally the loader's: this test links the video core without it.
 extern "C" {
 std::uint64_t runtime_disabled_optimizations = 0;
+__thread sigjmp_buf* runtime_fault_recover = nullptr;
+#ifdef _WIN32
+__attribute__((noreturn)) void aln_longjmp(sigjmp_buf buffer, int value);
+#endif
 }
 
 namespace {
@@ -1050,60 +1052,47 @@ void RaisedMarkKeepsTheBudgetUnderStreaming() {
     CHECK(tight.evictions > 0);
 }
 
-// A fault as the loader's handler passes it on: the context of a read at `rip`.
-struct FaultContext {
+// Simulate the loader's transfer to the innermost recovery point without faulting the test process.
+static unsigned srt_reads;
+void PS4_SYSV_ABI ReadTable(const u32* data, u32* flat) {
+    ++srt_reads;
+    if (!data[0]) {
+        auto* recovery = runtime_fault_recover;
+        runtime_fault_recover = nullptr;
 #ifdef _WIN32
-    CONTEXT context{};
-    EXCEPTION_RECORD record{};
-    EXCEPTION_POINTERS pointers{&record, &context};
-    explicit FaultContext(const void* rip) {
-        context.Rip = reinterpret_cast<DWORD64>(rip);
-    }
-    void* Get() {
-        return &pointers;
-    }
+        aln_longjmp(*recovery, 1);
 #else
-    ucontext_t context{};
-    explicit FaultContext(const void* rip) {
-        context.uc_mcontext.gregs[REG_RIP] = reinterpret_cast<greg_t>(rip);
-    }
-    void* Get() {
-        return &context;
-    }
+        siglongjmp(*recovery, 1);
 #endif
-};
+    }
+    flat[0] = data[0];
+}
 
-// ALN-ISSUE14: a warm shader cache restores SRT walkers with RegisterWalkerCode before any is compiled. Only a
-// compiled walker registered the fault handler and started its range, so a read fault in a restored walker reached
-// the fatal handler where a cold run's identical walker was patched to read zero.
 void RestoredSrtWalkersAreFaultHandled() {
-    const u8 walker[] = {0x48, 0x8B, 0x7F, 0x10, 0x45, 0x8B, 0x57, 0x08, 0xC3}; // mov rdi,[rdi+16]; mov r10d,[rdi+8]
-    const auto restored = reinterpret_cast<u8*>(Shader::RegisterWalkerCode(walker, sizeof(walker)));
-    auto* signals = Core::Signals::Instance();
+    // mov eax,[rdi]; mov [rsi],eax; ret
+    const u8 code[] = {0x8B, 0x07, 0x89, 0x06, 0xC3};
+    const auto restored = Shader::RegisterWalkerCode(code, sizeof(code));
 #ifdef _WIN32
-    MEMORY_BASIC_INFORMATION code{};
-    CHECK(VirtualQuery(restored, &code, sizeof(code)) && code.Protect == PAGE_EXECUTE_READ);
+    MEMORY_BASIC_INFORMATION memory{};
+    CHECK(VirtualQuery(reinterpret_cast<const void*>(restored), &memory, sizeof(memory)) &&
+          memory.Protect == PAGE_EXECUTE_READ);
 #endif
-
-    FaultContext first{restored};
-    CHECK(signals->DispatchAccessViolation(first.Get(), reinterpret_cast<void*>(0x10)));
-    CHECK(restored[0] == 0x48 && restored[1] == 0x31 && restored[2] == 0xFF && restored[3] == 0x90);
-    FaultContext second{restored + 4};
-    CHECK(signals->DispatchAccessViolation(second.Get(), reinterpret_cast<void*>(0x8)));
-    CHECK(restored[4] == 0x45 && restored[5] == 0x31 && restored[6] == 0xD2 && restored[7] == 0x90);
-    CHECK(restored[8] == 0xC3);
-#ifdef _WIN32
-    CHECK(VirtualQuery(restored, &code, sizeof(code)) && code.Protect == PAGE_EXECUTE_READ);
-#endif
-
-    const u8 outside[] = {0x48, 0x8B, 0x7F, 0x10};
-    FaultContext elsewhere{outside};
-    CHECK(!signals->DispatchAccessViolation(elsewhere.Get(), reinterpret_cast<void*>(0x10)));
-
-    const auto later = reinterpret_cast<u8*>(Shader::RegisterWalkerCode(walker, sizeof(walker)));
-    CHECK(later > restored);
-    FaultContext third{later};
-    CHECK(signals->DispatchAccessViolation(third.Get(), reinterpret_cast<void*>(0x10)));
+    u32 value = 0, out = 0;
+    sigjmp_buf outer;
+    runtime_fault_recover = &outer;
+    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
+    CHECK(runtime_fault_recover == &outer);
+    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
+    CHECK(srt_reads == 1);
+    CHECK(Shader::WalkSrt(restored, &value, 1, &out, 2));
+    value = 42;
+    CHECK(Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
+    CHECK(srt_reads == 2 && out == 42);
+    value = 7;
+    CHECK(Shader::WalkSrt(restored, &value, 1, &out, 2));
+    CHECK(out == 7 && runtime_fault_recover == &outer);
+    CHECK(Shader::RegisterWalkerCode(code, sizeof(code)) == restored);
+    runtime_fault_recover = nullptr;
 }
 
 } // namespace

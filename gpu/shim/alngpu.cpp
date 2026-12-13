@@ -381,6 +381,18 @@ extern "C" int alngpu_guiding_mouse(float* yaw, float* pitch) {
     return g_window && g_window->ReadGuidingMouse(yaw, pitch);
 }
 
+extern "C" int alngpu_touch_mouse(float* x, float* y) {
+    return g_window && g_window->ReadTouchMouse(x, y);
+}
+
+extern "C" float alngpu_gyro_sensitivity(void) {
+    return AlnSettings::Get().gyro_sensitivity.load(std::memory_order_relaxed) / 100.0f;
+}
+
+extern "C" float alngpu_touch_sensitivity(void) {
+    return AlnSettings::Get().touch_sensitivity.load(std::memory_order_relaxed) / 100.0f;
+}
+
 extern "C" uint32_t alngpu_options_shortcut_buttons(void) {
     return aln_options_shortcut(AlnSettings::Get().options_shortcut)->buttons;
 }

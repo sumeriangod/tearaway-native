@@ -26,6 +26,7 @@ std::string PluralPackages(size_t count) {
 } // namespace
 
 const char* DlcRowView::StateLabel() const {
+    if (requires_update) return "Requires 1.04";
     switch (state) {
     case DlcItemState::kInstalled: return "Installed";
     case DlcItemState::kNotInstalled: return "Not installed";
@@ -76,12 +77,9 @@ DlcPageView BuildDlcPageView(GameFileState files, const GameBuild* build, const 
     const std::string_view catalog_title = IsTearawayTitle(game_title) ? game_title : kDlcTitleId;
     view.import_extracted = IsTearawayTitle(catalog_title);
     const std::vector<Addon> installed = InstalledAddons(roots, catalog_title);
-    std::unordered_set<std::string> present_content_ids;
+    std::unordered_set<std::string> present_labels;
     for (const Addon& addon : installed) {
-        if (const DlcProfile* profile = FindDlcByContentId(addon.content_id, catalog_title);
-            profile && addon.label == profile->label) {
-            present_content_ids.insert(addon.content_id);
-        }
+        present_labels.insert(addon.label);
     }
 
     const bool ready = files == GameFileState::kValid && build != nullptr;
@@ -90,11 +88,13 @@ DlcPageView BuildDlcPageView(GameFileState files, const GameBuild* build, const 
     view.can_install = active;
 
     const auto catalog = DlcCatalog(catalog_title);
+    size_t compatible_count = 0;
+    size_t compatible_installed = 0;
     view.total_count = static_cast<size_t>(std::count_if(catalog.begin(), catalog.end(),
                                                        [](const DlcProfile& profile) { return !profile.bundle; }));
     view.rows.reserve(catalog.size());
     for (const DlcProfile& profile : catalog) {
-        const bool present = present_content_ids.contains(profile.content_id);
+        const bool present = present_labels.contains(profile.label);
         if (profile.bundle) {
             // Only a bundle folder left by an earlier build is shown, so it can be removed.
             if (present) {
@@ -103,14 +103,19 @@ DlcPageView BuildDlcPageView(GameFileState files, const GameBuild* build, const 
             }
             continue;
         }
+        const bool compatible = active && SupportsDlcPack(profile, build->version);
+        if (compatible) {
+            ++compatible_count;
+            if (present) ++compatible_installed;
+        }
         if (present) {
             ++view.installed_count;
         }
         DlcItemState state = DlcItemState::kNotInstalled;
         if (present) {
-            state = active ? DlcItemState::kInstalled : DlcItemState::kInactive;
+            state = compatible ? DlcItemState::kInstalled : DlcItemState::kInactive;
         }
-        view.rows.push_back({&profile, DlcDisplayName(profile.friendly_name), state});
+        view.rows.push_back({&profile, DlcDisplayName(profile.friendly_name), state, active && !compatible});
     }
 
     SortDlcRowsForDisplay(view.rows);
@@ -134,7 +139,8 @@ DlcPageView BuildDlcPageView(GameFileState files, const GameBuild* build, const 
         view.disabled_reason = "European CUSA00062 DLC is not available for " + std::string(build->label) + ".";
     } else {
         view.status = DlcCardStatus::kReady;
-        view.card_detail = std::to_string(view.installed_count) + " of " + std::to_string(view.total_count) + " installed";
+        view.card_detail = std::to_string(compatible_installed) + " of " + std::to_string(compatible_count) +
+                           (compatible_count == view.total_count ? " installed" : " compatible packs installed");
     }
 
     return view;
@@ -145,6 +151,7 @@ std::vector<std::string> FormatDlcStartupLog(const std::vector<DlcStartupLogEntr
     struct Item {
         std::string name;
         std::string label;
+        std::string_view required_version;
     };
     std::unordered_set<std::string> seen_labels;
     std::vector<Item> active_items;
@@ -157,7 +164,8 @@ std::vector<std::string> FormatDlcStartupLog(const std::vector<DlcStartupLogEntr
         if (compact.empty()) {
             compact = entry.label;
         }
-        (entry.active ? active_items : inactive_items).push_back({std::move(compact), entry.label});
+        (entry.active ? active_items : inactive_items)
+            .push_back({std::move(compact), entry.label, entry.required_version});
     }
 
     const auto by_name = [](const Item& a, const Item& b) {
@@ -187,8 +195,13 @@ std::vector<std::string> FormatDlcStartupLog(const std::vector<DlcStartupLogEntr
     const auto append_group = [&](const std::vector<Item>& group, const char* state_word) {
         const size_t shown = std::min(group.size(), kDlcStartupLogDetailLimit);
         for (size_t i = 0; i < shown; ++i) {
-            lines.push_back("DLC " + std::string(state_word) + " [" + std::to_string(i + 1) + "/" +
-                            std::to_string(group.size()) + "]: " + group[i].name + " [" + group[i].label + "]");
+            const Item& item = group[i];
+            std::string line = "DLC " + std::string(state_word) + " [" + std::to_string(i + 1) + "/" +
+                               std::to_string(group.size()) + "]: " + item.name + " [" + item.label + "]";
+            if (!item.required_version.empty()) {
+                line += " (requires " + std::string(item.required_version) + ")";
+            }
+            lines.push_back(std::move(line));
         }
         if (group.size() > kDlcStartupLogDetailLimit) {
             const size_t omitted = group.size() - kDlcStartupLogDetailLimit;

@@ -177,6 +177,56 @@ static void test_create_commit_overwrite(void) {
     CHECK(save_umount(&r.point) == 0 && no_leftovers(user_a));
 }
 
+#ifdef _WIN32
+/* A metadata-only mount must not reset either alternating profile's timestamp.
+   The more recent profile can be less than a second ahead of the other one. */
+static void test_profile_write_times(void) {
+    MountResult r;
+    use_profile(user_a);
+    CHECK(mount_save("timestamps", MODE_RDWR | MODE_CREATE, &r) == 0);
+    CHECK(save_umount(&r.point) == 0);
+    for (int i = 0; i < 2; ++i) {
+        char path[700];
+        save_path(user_a, i ? "timestamps/profile.1" : "timestamps/profile.0", path, sizeof(path));
+        write_text(path, i ? "new" : "old");
+        HANDLE file = CreateFileA(path, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING, 0, NULL);
+        CHECK(file != INVALID_HANDLE_VALUE);
+        if (file == INVALID_HANDLE_VALUE) return;
+        const uint64_t ticks = UINT64_C(133444736001234500) + 15000 * i;
+        const FILETIME time = {(DWORD)ticks, (DWORD)(ticks >> 32)};
+        CHECK(SetFileTime(file, NULL, NULL, &time));
+        CloseHandle(file);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        CHECK(mount_save("timestamps", pass ? MODE_RDONLY : MODE_RDWR, &r) == 0);
+        for (int i = 0; i < 2; ++i) {
+            char guest[64];
+            snprintf(guest, sizeof(guest), "%s/profile.%d", r.point.data, i);
+            int64_t by_path[15] = {0}, by_fd[15] = {0}; /* FreeBSD stat, mtime at byte 40 */
+            CHECK(runtime_file_stat(guest, by_path) == 0);
+            CHECK(by_path[5] == 1699999999 + i && by_path[6] == 123450000 + 1500000 * i);
+            const int fd = (int)runtime_file_open(guest, 0, 0);
+            CHECK(fd >= 0);
+            CHECK(runtime_file_fstat(fd, by_fd) == 0);
+            CHECK(by_fd[5] == by_path[5] && by_fd[6] == by_path[6]);
+            runtime_file_close(fd);
+        }
+        CHECK(save_umount(&r.point) == 0);
+    }
+    for (int i = 0; i < 2; ++i) {
+        char path[700];
+        save_path(user_a, i ? "timestamps/profile.1" : "timestamps/profile.0", path, sizeof(path));
+        WIN32_FILE_ATTRIBUTE_DATA attrs;
+        CHECK(GetFileAttributesExA(path, GetFileExInfoStandard, &attrs));
+        FILETIME t = attrs.ftLastWriteTime;
+        CHECK((((uint64_t)t.dwHighDateTime << 32) | t.dwLowDateTime) == UINT64_C(133444736001234500) + 15000 * i);
+    }
+    DirName dir = { "timestamps" };
+    Delete del = { .user = 1, .dir = &dir };
+    CHECK(save_delete(&del) == 0);
+}
+#endif
+
 /* On-disk states a stopped process can leave behind, as the next mount finds them. */
 static void test_recovery(void) {
     char host[700], work[700], old[700], marker[700], file[700], inner[760], text[64];
@@ -187,6 +237,9 @@ static void test_recovery(void) {
     save_path(user_a, "savedata.aln-old", old, sizeof(old));
     save_path(user_a, "savedata.aln-commit", marker, sizeof(marker));
     save_path(user_a, "savedata/savedata.dat", file, sizeof(file));
+    DirName names[2] = {0};
+    const SearchCond cond = {.user = 1};
+    SearchResult found = {.names = names, .names_capacity = 2};
 
     /* Stopped before unmounting: the half-written work copy is dropped. */
     make_dir(work);
@@ -213,6 +266,8 @@ static void test_recovery(void) {
     snprintf(inner, sizeof(inner), "%s/savedata.dat", work);
     write_text(inner, "fourth");
     write_text(marker, "");
+    CHECK(save_search(&cond, &found) == 0 && found.hits == 1 && !strcmp(names[0].data, "savedata"));
+    CHECK(!exists(host) && exists(work) && exists(old) && exists(marker));
     CHECK(mount_save("savedata", MODE_RDONLY, &r) == 0);
     CHECK(save_umount(&r.point) == 0);
     read_text(file, text, sizeof(text));
@@ -243,6 +298,34 @@ static void test_recovery(void) {
 
     /* An old folder without a commit mark is the save itself. */
     CHECK(rename(host, old) == 0);
+    CHECK(save_search(&cond, &found) == 0 && found.hits == 1 && !strcmp(names[0].data, "savedata"));
+    CHECK(mount_save("savedata", MODE_RDONLY, &r) == 0);
+    CHECK(save_umount(&r.point) == 0);
+    read_text(file, text, sizeof(text));
+    CHECK(!strcmp(text, "fourth") && no_leftovers(user_a));
+
+    /* A first save can be fully written while the live slot and backup are still absent. */
+    CHECK(rename(host, work) == 0);
+    CHECK(save_search(&cond, &found) == 0 && found.hits == 0);
+    write_text(marker, "");
+    CHECK(save_search(&cond, &found) == 0 && found.hits == 1 && !strcmp(names[0].data, "savedata"));
+    CHECK(!exists(host) && exists(work) && !exists(old) && exists(marker));
+    CHECK(mount_save("savedata", MODE_RDONLY, &r) == 0);
+    guest_read(r.point.data, text, sizeof(text));
+    CHECK(!strcmp(text, "fourth"));
+    CHECK(save_umount(&r.point) == 0 && no_leftovers(user_a));
+
+    /* A commit mark can outlive its work folder. Keep the previous save if it is the only copy. */
+    CHECK(rename(host, old) == 0);
+    write_text(marker, "");
+#ifdef _WIN32
+    snprintf(inner, sizeof(inner), "%s/savedata.dat", old);
+    held = fopen(inner, "rb");
+    CHECK(held != NULL);
+    CHECK(mount_save("savedata", MODE_RDONLY, &r) == ERR_INTERNAL && exists(old) && exists(marker));
+    if (held) fclose(held);
+#endif
+    CHECK(save_search(&cond, &found) == 0 && found.hits == 1 && !strcmp(names[0].data, "savedata"));
     CHECK(mount_save("savedata", MODE_RDONLY, &r) == 0);
     CHECK(save_umount(&r.point) == 0);
     read_text(file, text, sizeof(text));
@@ -320,7 +403,19 @@ static void test_regional_title_alias(void) {
         CHECK(0 && "USA 1.00 save mount with the EU title in the request");
     }
 
+    runtime_savedata_configure("CUSA00562", "CUSA00562-1.00");
+    CHECK(mount_save("regional", MODE_RDONLY, &result) == ERR_NOT_FOUND);
+    if (save_mount(&request, &result) == 0) {
+        guest_write(result.point.data, "EU 1.00");
+        CHECK(save_umount(&result.point) == 0);
+    } else {
+        CHECK(0 && "EU 1.00 save mount with the EU title in the request");
+    }
+
     char path[700], text[64];
+    snprintf(path, sizeof(path), "%s/savedata/1/CUSA00562-1.00/regional/savedata.dat", user_a);
+    read_text(path, text, sizeof(text));
+    CHECK(!strcmp(text, "EU 1.00"));
     snprintf(path, sizeof(path), "%s/savedata/1/CUSA00562/regional/savedata.dat", user_a);
     read_text(path, text, sizeof(text));
     CHECK(!strcmp(text, "EU"));
@@ -910,6 +1005,9 @@ int main(void) {
     }
     CHECK(init(NULL) == 0);
     test_create_commit_overwrite();
+#ifdef _WIN32
+    test_profile_write_times();
+#endif
     test_recovery();
     test_profiles_and_names();
     test_regional_title_alias();

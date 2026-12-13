@@ -74,6 +74,7 @@ inline constexpr char kControllerOptionsMenuKey[] = ALN_OPTIONS_SHORTCUT_KEY;
 inline constexpr char kVisualDiagKeyKey[] = ALN_VISUAL_DIAG_KEY_KEY;
 // Keeps the run log of normal sessions; crash logs are kept whatever it says.
 inline constexpr char kDetailedLoggingKey[] = "detailed_logging";
+inline constexpr char kTraceImportsKey[] = "trace_ps4_calls";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).
 inline constexpr char kAllowOverlayProgramsKey[] = "allow_overlay_programs";
 inline constexpr char kLauncherXKey[] = "launcher_x";

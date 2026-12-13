@@ -15,6 +15,11 @@ namespace Shader {
 
 using PFN_SrtWalker = void PS4_SYSV_ABI (*)(const u32* /*user_data*/, u32* /*flat_dst*/);
 PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size);
+[[nodiscard]] bool WalkSrt(PFN_SrtWalker walker, const u32* user_data, size_t words, u32* flat,
+                           u64 shader_hash);
+
+// Abort translation before patching resources from a partial table. Retry on a later draw.
+struct SrtReadFault {};
 
 struct PersistentSrtInfo {
     // Special case when fetch shader uses step rates.

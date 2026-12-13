@@ -73,7 +73,7 @@ static void resolution_patch(void) {
 }
 
 static void display_data_patch(void) {
-    const TearawayDisplaySites display = {4, 32, 48};
+    const TearawayDisplaySites display = {4, 32, 48, 0x79cbfa, 0x96400000};
     const uint32_t retail[] = {1920, 1080, 0x44f00000, 0x44870000, 0x3fe38e39};
     const uint32_t wide[] = {2520, 1080, 0x451d8000, 0x44870000, 0x40155555};
     const float retail_widgets[] = {15.0f, 30.0f};
@@ -125,6 +125,15 @@ static void display_data_patch(void) {
     CHECK(!memcmp(image + 4, dimensions, sizeof(dimensions)) && !memcmp(image + 32, wide_widgets, sizeof(wide_widgets)));
     CHECK(extra == (1024u << 20) && capacity == UINT64_C(0x96400000) + extra);
     CHECK(!memcmp(image + 40, original + 40, 16) && !memcmp(image + 64, original + 64, sizeof(image) - 64));
+
+    const TearawayDisplaySites base_display = {4, 32, 48, 0, 0x9ea00000};
+    const uint64_t base_bucket[] = {0, 0x9ea00000};
+    memcpy(image, original, sizeof(image));
+    memcpy(image + 48, base_bucket, sizeof(base_bucket));
+    CHECK(!aln_apply_display_data(image, sizeof(image), &display, &wide_4k, &extra, error, sizeof(error)));
+    CHECK(aln_apply_display_data(image, sizeof(image), &base_display, &wide_4k, &extra, error, sizeof(error)));
+    memcpy(&capacity, image + 56, sizeof(capacity));
+    CHECK(extra == (1024u << 20) && capacity == UINT64_C(0x9ea00000) + extra);
 }
 
 static void heap_budget(void) {
@@ -293,6 +302,36 @@ static void tearaway_clock(void) {
     free(image);
 }
 
+static void tearaway_base_clock(void) {
+    const size_t size = 0xf5c050, entry = 0x636650, site = 0x247ee2, gif = 0x245590;
+    const size_t stub_bytes = tearaway_frame_clock_stub_bytes();
+    const uint32_t clock[] = {60, 0x42700000, 0x3c888889};
+    const uint8_t instructions[] = {0xc5,0xfa,0x59,0x4d,0xd8, 0xc5,0xfa,0x11,0x4d,0xdc};
+    const uint8_t texture[] = {0xc4,0xe1,0xfb,0x2a,0xc0, 0x48,0x8d,0x05,0x1c,0x39,0x70,0x00,
+                               0xc5,0xe8,0x57,0xd2, 0xc5,0xea,0x5a,0x10, 0xc5,0xfb,0x59,0xc2,
+                               0xc5,0xf2,0x5a,0xc9, 0xe8,0xbb,0x3e,0x53,0x00};
+    const uint8_t counter_site[] = {0x48,0x8d,0x05,0x98,0x99,0x66,0x00, 0xff,0x00,
+                                    0x48,0x8d,0x0d,0x53,0x56,0x35,0x00, 0xb8,0x3c,0x00,0x00,0x00,
+                                    0x31,0xd2,0xf7,0x31};
+    unsigned char *image = calloc(1, size + stub_bytes);
+    CHECK(image != NULL);
+    if (!image) return;
+    memcpy(image + 0x948e94, clock, sizeof(clock));
+    memcpy(image + site - 5, instructions, sizeof(instructions));
+    memcpy(image + gif - 28, texture, sizeof(texture));
+    memcpy(image + 0x5f3831, counter_site, sizeof(counter_site));
+    CHECK(tearaway_frame_clock_setup(image, size, entry, NULL, 0));
+    image[gif - 8] ^= 1;
+    CHECK(!tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    CHECK(image[site] == instructions[5] && image[gif] == 0xe8 && image[size] == 0);
+    image[gif - 8] ^= 1;
+    CHECK(tearaway_frame_clock_setup(image, size, entry, image + size, stub_bytes));
+    CHECK(image[site] == 0xe9 && image[gif] == 0xe9);
+    CHECK(tearaway_timing_start(image, size, entry, 120));
+    CHECK(!tearaway_timing_start(image, size, entry + 1, 120));
+    free(image);
+}
+
 int main(void) {
     render_target();
     resolution_patch();
@@ -301,6 +340,7 @@ int main(void) {
     frame_rate_patch();
     gameplay_frame_rate();
     tearaway_clock();
+    tearaway_base_clock();
     if (!failures) puts("resolution and frame rate patch tests passed");
     return failures ? 1 : 0;
 }

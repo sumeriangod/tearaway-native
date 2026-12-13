@@ -2,15 +2,16 @@ Tearaway Native for Windows
 Version @VERSION@
 
 Start tearaway.exe, then choose Play > Install game. Select your own complete
-Tearaway Unfolded PS4 package (EU CUSA00562 1.04 or USA CUSA01607 1.00) or
-complete extracted folder (EU 1.04, USA 1.04 or USA 1.00). Each build has its own save folder.
+Tearaway Unfolded PS4 package (EU CUSA00562 1.04 or 1.00, or USA CUSA01607
+1.00) or a complete extracted folder (EU or USA, 1.04 or 1.00). Each build
+has its own save folder.
 Press Play when the launcher reports Ready to play.
 
-New profiles start at 1080p and 60 FPS. With a 1.04 build, choose 1080p, 1440p
+New profiles start at 1080p and 60 FPS. Choose 1080p, 1440p
 or 4K under Graphics > Render resolution. Gameplay > Gameplay frame rate
 also offers up to 120 FPS (Highly Experimental). Set Presentation rate to
-120 FPS or higher and restart to try it. The experimental USA 1.00 profile
-runs at 1080p in 16:9 with a 60 FPS gameplay target.
+120 FPS or higher and restart to try it. Display > Aspect Ratio offers
+experimental 21:9 ultrawide.
 
 In game, open the PC options with F1 or L3 + R3 (default) and choose
 Gameplay > Exit to Desktop to close the game.

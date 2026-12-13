@@ -60,6 +60,11 @@ extern "C" void runtime_content_load_addons(const char* app0) {
                 entries.push_back({addon.friendly_name, addon.label, false});
                 continue;
             }
+            const aln::DlcProfile* profile = aln::FindDlcByLabel(title, addon.label);
+            if (profile && !aln::SupportsDlcPack(*profile, identity.build->version)) {
+                entries.push_back({addon.friendly_name, addon.label, false, profile->minimum_version});
+                continue;
+            }
             const bool active = runtime_content_addon(addon.label.c_str(), aln::Utf8(addon.directory).c_str()) == 0;
             if (!active) {
                 std::fprintf(stderr, "DLC: skipped unregistrable add-on %s\n", addon.label.c_str());

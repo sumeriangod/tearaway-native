@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
 #else
 #include <ftw.h>
@@ -244,8 +245,18 @@ static int copy_file(const char *from, const char *to) {
     int ok=1;
     while (ok && (n=fread(buffer,1,sizeof(buffer),in))>0) ok=fwrite(buffer,1,n,out)==n;
     ok&=!ferror(in);
-    fclose(in);
     ok&=!fflush(out); /* The commit syncs the work copy before replacing the save. */
+    /* Tearaway loads the most recently written profile. Mounting a work copy
+       must not make an older profile look as recent as the last autosave. */
+#ifdef _WIN32
+    FILETIME modified;
+    if (ok) ok=GetFileTime((HANDLE)_get_osfhandle(fileno(in)),NULL,NULL,&modified) &&
+               SetFileTime((HANDLE)_get_osfhandle(fileno(out)),NULL,NULL,&modified);
+#else
+    struct stat st;
+    if (ok) ok=!fstat(fileno(in),&st) && !futimens(fileno(out),(struct timespec[]){{0,UTIME_OMIT},st.st_mtim});
+#endif
+    fclose(in);
     ok&=!fclose(out);
     return ok ? 0 : -1;
 }
@@ -281,31 +292,37 @@ static int sync_tree(const char *path, SaveTiming *t) {
 static void sibling(const char *host, const char *suffix, char *out, size_t size) { snprintf(out,size,"%s%s",host,suffix); }
 static const char *leaf(const char *path) { const char *slash=strrchr(path,'/'); return slash ? slash+1 : path; }
 
-/* Finishes a committed swap or drops an uncommitted work copy left by a stopped process. -1: a committed swap is
- * still pending (folder in use) and the save must not be used yet. */
+/* Finishes a committed swap or drops an uncommitted work copy left by a stopped process.
+ * Returns -1 if a save folder still needs to be moved. */
 static int recover(const char *host) {
     char work[720], old[720], marker[720];
     sibling(host,WORK_SUFFIX,work,sizeof(work));
     sibling(host,OLD_SUFFIX,old,sizeof(old));
     sibling(host,COMMIT_SUFFIX,marker,sizeof(marker));
-    if (is_file(marker)) {
-        if (is_dir(work)) {
-            if (is_dir(host)) {
-                if (is_dir(old)) remove_tree(old);
-                if (rename(host,old)) return -1;
-            }
-            if (rename(work,host)) { if (!is_dir(host) && is_dir(old)) rename(old,host); return -1; }
-            printf("Save: finished the interrupted save of '%s'\n",leaf(host));
+    const int marked=is_file(marker);
+    if (marked && is_dir(work)) {
+        if (is_dir(host)) {
+            if (is_dir(old)) remove_tree(old);
+            if (rename(host,old)) return -1;
         }
-        remove(marker);
-        if (is_dir(old)) remove_tree(old);
-        return 0;
-    }
-    if (is_dir(work)) {
+        if (rename(work,host)) {
+            if (!is_dir(host) && is_dir(old)) rename(old,host);
+            return -1;
+        }
+        printf("Save: finished the interrupted save of '%s'\n",leaf(host));
+    } else if (is_dir(work)) {
         remove_tree(work);
         printf("Save: dropped unsaved changes of '%s' (the game stopped before saving)\n",leaf(host));
     }
-    if (is_dir(old)) { if (is_dir(host)) remove_tree(old); else rename(old,host); }
+    if (is_dir(old)) {
+        if (is_dir(host)) {
+            remove_tree(old);
+        } else {
+            if (rename(old,host)) return -1;
+            printf("Save: restored the previous copy of '%s'\n",leaf(host));
+        }
+    }
+    if (marked) remove(marker);
     return 0;
 }
 /* The work copy is flushed, marked complete, then renamed in place of the save. 0: done; 1: complete but not swapped
@@ -684,21 +701,56 @@ static ABI int32_t save_search(const SearchCond *cond, SearchResult *result) {
     if (!cond || !result) return ERR_PARAMETER;
     char base[600];
     root(cond->user,cond->title ? cond->title->data : NULL,base,sizeof(base));
-    Entry *entries=NULL; size_t count=0, capacity=0;
+    Entry *entries=NULL;
+    size_t count=0, capacity=0;
+    pthread_mutex_lock(&lock);
     DIR *d=opendir(base);
     for (struct dirent *e; d && (e=readdir(d));) {
-        size_t n=strlen(e->d_name);
-        if (e->d_name[0]=='.' || n>=32 || ends_with(e->d_name,".sce_sys") || internal_name(e->d_name)) continue;
-        if (cond->dir && cond->dir->data[0] && !like(e->d_name,cond->dir->data)) continue;
-        if (count==capacity) { capacity=capacity ? capacity*2 : 16; entries=realloc(entries,capacity*sizeof(*entries)); }
-        snprintf(entries[count].name,32,"%s",e->d_name);
-        char meta[680]; snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,e->d_name);
+        const int backup=ends_with(e->d_name,OLD_SUFFIX);
+        const int working=ends_with(e->d_name,WORK_SUFFIX);
+        const char *suffix=backup ? OLD_SUFFIX : working ? WORK_SUFFIX : "";
+        const size_t n=strlen(e->d_name)-strlen(suffix);
+        char name[32]={0};
+        if (e->d_name[0]=='.' || n>=sizeof(name)) continue;
+        memcpy(name,e->d_name,n);
+        if (ends_with(name,".sce_sys") || internal_name(name)) continue;
+        if (cond->dir && cond->dir->data[0] && !like(name,cond->dir->data)) continue;
+        if (backup || working) {
+            /* A mount finishes the interrupted save. List each recoverable slot only once. */
+            char host[640], folder[680];
+            struct stat st;
+            if (!valid_name(name,sizeof(name))) continue;
+            snprintf(host,sizeof(host),"%s/%s",base,name);
+            sibling(host,suffix,folder,sizeof(folder));
+            if (!stat(host,&st) || !is_dir(folder)) continue;
+            if (working) {
+                char old[680], marker[680];
+                sibling(host,OLD_SUFFIX,old,sizeof(old));
+                sibling(host,COMMIT_SUFFIX,marker,sizeof(marker));
+                if (is_dir(old) || !is_file(marker)) continue;
+            }
+        }
+        if (count==capacity) {
+            capacity=capacity ? capacity*2 : 16;
+            Entry *grown=realloc(entries,capacity*sizeof(*entries));
+            if (!grown) {
+                closedir(d);
+                pthread_mutex_unlock(&lock);
+                free(entries);
+                return ERR_INTERNAL;
+            }
+            entries=grown;
+        }
+        memcpy(entries[count].name,name,sizeof(name));
+        char meta[680];
+        snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,name);
         read_param(meta,&entries[count].param);
         ++count;
     }
     if (d) closedir(d);
     sort_key=cond->key; sort_order=cond->order;
     if (count) qsort(entries,count,sizeof(*entries),compare);
+    pthread_mutex_unlock(&lock);
     result->hits=(uint32_t)count;
     uint32_t set=count<result->names_capacity ? (uint32_t)count : result->names_capacity;
     for (uint32_t i=0;i<set;++i) {

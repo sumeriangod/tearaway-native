@@ -138,6 +138,22 @@ static void protect(void *p, size_t size, unsigned flags) {
     if (mprotect(p, size, mode)) fail("mprotect failed");
 #endif
 }
+/* Like dark-knight75's import trace. Reuse the resolved function's unused trap slot,
+ * written before protect() makes it RX. The SysV arguments and return address stay intact. */
+static void count_import(unsigned char *slot, AlnImportCount *entry, uintptr_t target) {
+    const uintptr_t counter=(uintptr_t)&entry->calls;
+    const unsigned char code[]={
+        0x49,0xbb,0,0,0,0,0,0,0,0,  /* mov r11, counter */
+        0xf0,0x49,0xff,0x03,         /* lock inc qword [r11] */
+        0x49,0xbb,0,0,0,0,0,0,0,0,  /* mov r11, target */
+        0x41,0xff,0xe3               /* jmp r11 */
+    };
+    _Static_assert(sizeof(code)<=32, "import counter exceeds trap slot");
+    memcpy(slot,code,sizeof(code));
+    memcpy(slot+2,&counter,sizeof(counter));
+    memcpy(slot+16,&target,sizeof(target));
+}
+
 static ABI __attribute__((noreturn)) void unresolved(uint32_t id, uintptr_t argument) {
     if (id >= import_count) fail("bad import trap index");
     printf("STOP: first unsupported PS4 import: %s (index %u)\n", names[id], id);
@@ -735,8 +751,8 @@ int main(int argc, char **argv) {
         char sfo[4096], id[16]="";
         snprintf(sfo,sizeof(sfo),"%s/sce_sys/param.sfo",app0);
         const char *save_title=tearaway_us ? TEARAWAY_US_TITLE_ID : NULL;
-        // Keep the base game's saves separate from the USA 1.04 saves.
-        if (tearaway_us && !strcmp(game_build.version,"1.00")) save_title=build_key;
+        // Keep each region's base game saves separate from its 1.04 saves.
+        if (tearaway_build && !strcmp(game_build.version,"1.00")) save_title=build_key;
         if (sfo_value(sfo,"INSTALL_DIR_SAVEDATA",id,sizeof(id),NULL) || sfo_value(sfo,"TITLE_ID",id,sizeof(id),NULL))
             runtime_savedata_configure(id,save_title);
         trophy_runtime_configure(app0, user_dir ? user_dir : "user", known_build ? game_build.title_id : NULL, game_language);
@@ -952,6 +968,16 @@ int main(int argc, char **argv) {
         t[18] = 0xff; t[19] = 0xe0;
     }
     uint64_t runtime_bound=0, native_bound=0, unbound=0;
+    AlnImportCount *trace=NULL;
+    if (!check_imports && import_count && aln_trace_imports(settings_file) && aln_boot_diag_enabled()) {
+        trace=calloc(import_count,sizeof(*trace));
+        if (trace) {
+            aln_boot_diag_set_imports(trace,import_count);
+            puts("PS4 calls: tracing runtime functions every 2 seconds (new marks first use)");
+        } else {
+            puts("PS4 calls: could not allocate counters, tracing disabled");
+        }
+    }
     unsigned char *counted=calloc(import_count ? import_count : 1,1);
     if (!counted) fail("allocation failed");
     for (uint64_t i = 0; i < nr; ++i) {
@@ -961,8 +987,19 @@ int main(int argc, char **argv) {
         if (relocs[i].kind) {
             uintptr_t resolved = runtime_resolve(names[relocs[i].value], relocs[i].kind == 2);
             int how=0;
-            if (resolved) { value = resolved + relocs[i].addend; how=1; }
-            else if (native_libc && bindings[relocs[i].value]) {
+            if (resolved) {
+                how=1;
+                if (trace && relocs[i].kind==1) {
+                    const uint64_t index=relocs[i].value;
+                    if (!trace[index].name) {
+                        trace[index].name=runtime_import_name(names[index]);
+                        count_import(traps+32*index,&trace[index],resolved);
+                    }
+                    value=(uintptr_t)(traps+32*index);
+                } else {
+                    value=resolved+relocs[i].addend;
+                }
+            } else if (native_libc && bindings[relocs[i].value]) {
                 uint64_t address=bindings[relocs[i].value];
                 if (binding_kinds[relocs[i].value]!=relocs[i].kind || !mapped(segments,ns,address,relocs[i].addend+1)) fail("native export kind/range mismatch");
                 value=(uintptr_t)image+address+relocs[i].addend;

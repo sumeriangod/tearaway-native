@@ -6,11 +6,17 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.2
+## What's new in v0.2.3
 
-- **Experimental support for USA 1.00.** Install the base game (`CUSA01607`) from a complete PKG or extracted folder. This profile runs at 1080p in 16:9 with a 60 FPS gameplay target and uses its own save folder.
+- **EU and USA 1.00.** Install the base game from a complete PKG or extracted folder. Both profiles now offer the same resolution, aspect ratio, upscaling, and experimental frame rate options as 1.04.
+- **Shader preparation and Xbox prompts on 1.00.** The first launch prepares 228 known shader variants and 219 Vulkan pipelines. Controller symbols follow the connected pad with the Auto setting.
+- **Fewer first-visit stalls on 1.04.** The first launch now prepares 476 shader variants and 702 Vulkan pipelines, including more effects around the campfire in the Monoliths. Allow extra time for the first launch after updating.
+- **Costume packs on 1.00.** The Pop-Up Pack and The Torn-Away Pack are supported. Tearaways for the Holidays requires 1.04.
+- **Touchpad drawing.** Draw with the mouse or an Xbox controller during activities such as making the Squirrel King's crown.
+- **Motion and drawing controls.** Adjust gyro and virtual touchpad sensitivity independently in the launcher or in game.
+- **Autosaves.** The game can recover an interrupted save. The runtime preserves profile timestamps so the game can select the latest checkpoint when you restart.
 
-[Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+[Windows v0.2.3 release notes](docs/releases/v0.2.3.md) · [Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -23,10 +29,11 @@ You need Windows 10 version 1903 or later, an x64 CPU with AVX and LZCNT, and a 
 | PS4 copy | Supported input |
 | --- | --- |
 | Europe 1.04 (CUSA00562) | Complete PKG or complete extracted game folder |
+| Europe 1.00 (CUSA00562, experimental) | Base game PKG or complete extracted game folder |
 | USA 1.04 (CUSA01607) | Complete extracted game folder |
 | USA 1.00 (CUSA01607, experimental) | Base game PKG or complete extracted game folder |
 
-An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With multiple versions installed, select the active one on the **Play** page. The USA 1.00 profile runs at 1080p in 16:9 with the original 60 FPS gameplay target. [Supported copies](docs/GAME_BUILDS.md)
+An extracted folder must contain `eboot.bin`, `sce_module`, and `sce_sys`. With multiple versions installed, select the active one on the **Play** page. New profiles start at 1080p in 16:9 with the original 60 FPS gameplay target. [Supported copies](docs/GAME_BUILDS.md)
 
 The ZIP includes `recomplauncher.json`. RecompLauncher accepts the same inputs and keeps setup files, settings, and saves in its assigned data folder. [RecompLauncher integration](docs/release.md#recomplauncher)
 
@@ -39,11 +46,15 @@ Press **F1** or **L3 + R3** to open the PC options in game. Choose **Gameplay �
 | Aim the Guiding Light | Hold the **right mouse button** and move the mouse whenever the game enables the light. On a pad, hold a trigger and aim with motion controls or the right stick. |
 | Press the touchpad on Xbox | Press **Back** on Xbox 360 or **View** on newer pads. |
 | Swipe on Xbox | Hold **Back/View** and flick the **right stick** in the requested direction. Flick up for wind. Return the stick to center to repeat. |
+| Draw on the touchpad with a mouse | Hold the **left mouse button** and drag. Release to lift your finger, or click briefly to tap. |
+| Draw on the touchpad with an Xbox pad | Hold down the **left stick** (L3), then hold **Back/View** and move the **right stick**. Release **Back/View** to lift your finger. Keep L3 held to reposition. |
 | Swipe on PlayStation | Use the touch surface directly on a DualShock 4 or DualSense that SDL recognizes. |
 
 To send just a swipe on Xbox, tilt the right stick before pressing **Back/View**. During messenger selection with a mouse, drag the stamp to the envelope and release the right button to place it.
 
 Under **Controls → Controller prompts**, choose **Auto**, **Xbox**, or **PlayStation**. The setting applies on the next launch. **Auto** follows the controller assigned to player one, including during play. If Steam Input presents your PlayStation pad as Xbox, choose **PlayStation** to see the original symbols.
+
+Open **Controls** in the launcher or press **F1 → Controls** while playing to adjust **Gyro sensitivity** and **Virtual touchpad sensitivity**. Both range from 50% to 200% in 25% steps and default to 100%. The gyro setting scales a controller's motion sensor. The touchpad setting scales left-button drags from the first mouse contact and right-stick drawing. Taps, physical touchpads, preset swipes and right-button Guiding Light aiming keep their usual behavior.
 
 ## Graphics and display
 
@@ -66,21 +77,38 @@ In `tearaway.ini`, `upscaler` uses `fsr3` for FSR 3.1 and `dlss`, `dlss_balanced
 
 ## Saves, language, and add-ons
 
-- EU 1.04, USA 1.04, and USA 1.00 use the `CUSA00562`, `CUSA01607`, and `CUSA01607-1.00` save folders respectively. **About → Save backups** can back up or restore `savedata` while the game is closed. Restoring first backs up the current saves.
+- EU and USA 1.04 use the `CUSA00562` and `CUSA01607` save folders. The base versions use `CUSA00562-1.00` and `CUSA01607-1.00`. **About → Save backups** can back up or restore `savedata` while the game is closed. Restoring first backs up the current saves.
 - Choose the language under **Gameplay → Game language**. The USA release keeps its own language setting and offers US English, Canadian French, Latin American Spanish, and Brazilian Portuguese.
-- The **DLC** page imports the three extracted CUSA01607 add-ons for the active 1.04 build. Add-ons load on the next game launch. [Importing add-ons](docs/DLC.md)
+- The **DLC** page imports costume packs from extracted folders or individual PKGs. **The Pop-Up Pack** and **The Torn-Away Pack** work with 1.00 and 1.04. **Tearaways for the Holidays** requires 1.04, which includes its costume assets. Add-ons load on the next game launch. [Importing add-ons](docs/DLC.md)
 - **Trophies** shows the 35 trophies shared by both releases. The catalog follows the game language in Italian or English, with English as the fallback. Unlocks are shown in-game and recorded locally. A trophy key is optional and lets the launcher read the original text from the game's package.
+
+### Continue a 1.00 save in 1.04
+
+Use the 1.04 build of the same region. The launcher uses separate save folders for 1.00 and 1.04, so copy the save when switching versions.
+
+| Region | 1.00 folder to copy | Name for the 1.04 copy |
+| --- | --- | --- |
+| Europe | `CUSA00562-1.00` | `CUSA00562` |
+| USA | `CUSA01607-1.00` | `CUSA01607` |
+
+1. Close the game. In your Tearaway Native data folder, copy `user/savedata` to a backup location. If you use RecompLauncher, start from the data folder it assigns to Tearaway Native.
+2. Open the original `user/savedata/1` folder.
+3. If the 1.04 folder already exists, move it to a backup location first. Copy the contents of the 1.00 folder, including all subfolders, directly into an empty folder with the matching 1.04 name above.
+4. Start the matching 1.04 build and check that your checkpoint resumes. When both builds are installed in the Tearaway Native launcher, select 1.04 on **Play**.
+
+Checkpoint resume was verified in both regions. Early tutorial autosaves can still resume at messenger selection in either version.
 
 ## Troubleshooting
 
 - If setup cannot identify your copy, check the region and version against the table above and select the complete PKG or extracted folder.
 - If startup reports that Vulkan 1.3 is unavailable, check your graphics driver and the card selected under **Display → Graphics card**.
 - **About → Export diagnostics** saves a local text report with session details and filtered personal data.
+- For a repeatable freeze, turn on **About → Detailed logging** and **Trace PS4 calls**, then start the game. The session log lists active PS4 runtime functions and call counts every two seconds, with `new` marking first use. The trace omits arguments. It defaults to off and can affect performance. Turn it off after reproducing the issue.
 - If an animation or movement looks too fast or too slow, keep **About → Detailed logging** on. Press **F3** when you see it, then press it again to stop Visual Diagnostics. After quitting the game, choose **About → Export diagnostics** and attach `TearawayNative-diagnostics.txt` to your report with the chapter and what was moving. The report keeps the four most recent marks, their preceding timing samples and the last two minutes of samples.
 
 ## How it works
 
-The launcher prepares a boot image from the installed game files. On the first run and whenever the shader catalog changes, the renderer prepares missing catalog entries for the active GPU from the shader code in your EU or USA 1.04 copy. This includes effects used in the Monoliths and the journal. It reuses compatible cache entries and compiles other variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
+The launcher prepares a boot image from the installed game files. On the first run and whenever the shader catalog changes, the renderer prepares missing catalog entries for the active GPU from your installed copy's shaders. The 1.00 and 1.04 catalogs cover the opening scenes and effects used in the Monoliths. The renderer reuses compatible cache entries and compiles other variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
 
 ## Building
 
@@ -100,5 +128,6 @@ To build the DLSS bridge for development, run `.\tools\build-dlss.ps1 -SdkRoot <
 - Original PC runtime by [saulob](https://github.com/saulob).
 - The Vulkan renderer derives from [shadPS4](https://github.com/shadps4-emu/shadPS4).
 - [The Last Guardian Definitive](https://github.com/tabnul/the-last-guardian-definitive/blob/master/port/docs/upscaling.md) provided a reference for temporal upscaling.
+- [dark-knight75's Tearaway Unfolded PC](https://github.com/dark-knight75/tearaway-unfolded-pc) provided the reference for shader resource table recovery, input sensitivity controls and PS4 call tracing.
 
 See the [license](LICENSE) and [third-party notices](packaging/licenses/THIRD-PARTY-LICENSES.txt).

@@ -5,6 +5,7 @@
 #pragma once
 
 #include "aln_graphics.h"
+#include "aln_input.h"
 
 #include <atomic>
 #include <string>
@@ -41,6 +42,8 @@ struct Values {
     std::atomic<AlnGraphics::Upscaler> active_temporal_upscaler{AlnGraphics::Upscaler::Off};
     std::atomic<bool> rcas{true};
     std::atomic<int> rcas_strength{75};
+    std::atomic<int> gyro_sensitivity{100};
+    std::atomic<int> touch_sensitivity{100};
     std::atomic<bool> smaa{false};
     std::string graphics_card; ///< exact Vulkan device name; empty: the first usable device. Set by Load() only
     std::atomic<int> anisotropy{0}; ///< 0: the game's own; 2, 4, 8 or 16 times

@@ -317,8 +317,7 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
     return (*slot_image_views)[view_id];
 }
 
-/// Logs the first few transitions that name a subresource the image does not have (the barrier
-/// assertion may follow and end the process, which leaves no image metadata in the minidump).
+/// Log the original invalid range before limiting the transition to existing subresources.
 static void ReportRangeOutsideImage(const Image& image, const SubresourceRange& range,
                                     size_t num_states, vk::ImageLayout dst_layout) {
     static std::atomic<u32> reports{0};
@@ -376,18 +375,14 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
         // resource transition for the next time.
         // tw: a view can ask for more mips or layers than the image holds (a bogus descriptor that aliases a real
         // image, seen in Tearaway Unfolded); transition what exists (bahamutfan64 cba3fe63).
-        const auto mips =
-            needs_partial_transition
-                ? std::ranges::views::iota(
-                      std::min<u32>(subres_range->base.level, info.resources.levels),
-                      std::min<u32>(subres_range->base.level + subres_range->extent.levels, info.resources.levels))
-                : std::views::iota(0u, info.resources.levels);
-        const auto layers =
-            needs_partial_transition
-                ? std::ranges::views::iota(
-                      std::min<u32>(subres_range->base.layer, info.resources.layers),
-                      std::min<u32>(subres_range->base.layer + subres_range->extent.layers, info.resources.layers))
-                : std::views::iota(0u, info.resources.layers);
+        const auto bounded = [](u32 start, u32 count, u32 limit) {
+            start = std::min(start, limit);
+            // Clamp the count first so a malformed view cannot wrap the end below the start.
+            return std::views::iota(start, start + std::min(count, limit - start));
+        };
+        const auto range = subres_range.value_or(SubresourceRange{{}, info.resources});
+        const auto mips = bounded(range.base.level, range.extent.levels, info.resources.levels);
+        const auto layers = bounded(range.base.layer, range.extent.layers, info.resources.layers);
 
         for (u32 mip : mips) {
             for (u32 layer : layers) {

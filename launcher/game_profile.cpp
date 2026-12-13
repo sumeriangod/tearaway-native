@@ -12,7 +12,7 @@ constexpr PackageLayer kBase100Layers[] = {{"01.00", "01.00", false}};
 // The verified EU complete package reports APP_VER 01.00 and VERSION 01.04.
 constexpr PackageLayer kTearaway104Layers[] = {{"01.00", "01.04", false}};
 constexpr PackageLayer kTearawayUs104Layers[] = {{"01.04", "01.00", false}};
-constexpr const char* kTearawayUs100DataFiles[] = {
+constexpr const char* kTearaway100DataFiles[] = {
     "assets.psarc", "cache.psarc", "cache.1.psarc", "custom.psarc", "sce_module/libSceFace.prx",
     "sce_module/libSceHand.prx",
 };
@@ -20,8 +20,9 @@ constexpr const char* kTearawayDataFiles[] = {
     "assets.psarc", "assets.2.psarc", "cache.psarc", "cache.1.psarc", "cache.2.psarc", "cache.1.2.psarc",
     "custom.psarc", "sce_module/libSceFace.prx", "sce_module/libSceHand.prx",
 };
-// Both 1.04 images share the display data, paper widget widths and GFX_GARLIC allocator record.
-constexpr TearawayDisplaySites kTearawayDisplay = {0x924eb8, 0x7c8e58, 0x908b48};
+// Each version shares the same display and allocator sites across regions.
+constexpr TearawayDisplaySites kTearaway104Display = {0x924eb8, 0x7c8e58, 0x908b48, 0x79cbfa, 0x96400000};
+constexpr TearawayDisplaySites kTearaway100Display = {0x948ea8, 0x7edc48, 0x92db90, 0, 0x9ea00000};
 constexpr PackageLayer kUpdate106Layers[] = {{"01.00", "01.00", false}, {"01.06", "01.00", true}};
 
 constexpr const char* kEuropeDataFiles[] = {
@@ -79,8 +80,24 @@ constexpr GameBuild kGameBuilds[] = {
         {},
         nullptr,
         {},
-        &kTearawayDisplay,
+        &kTearaway104Display,
         true, // The 4x MSAA world target and single-sample HUD were verified on this build.
+    },
+    {
+        "CUSA00562",
+        "EP9000-CUSA00562_00-TEARAWAYUNFOLDED",
+        "1.00",
+        "CUSA00562-1.00",
+        "08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc",
+        kTearaway100DataFiles,
+        "CUSA00562 1.00",
+        "EUR",
+        kBase100Layers,
+        {},
+        nullptr,
+        {},
+        &kTearaway100Display,
+        true,
     },
     {
         "CUSA01607",
@@ -88,12 +105,15 @@ constexpr GameBuild kGameBuilds[] = {
         "1.00",
         "CUSA01607-1.00",
         "08b5cf4fd330dcdf85c8f41c78dd3143cf6d94eb42a164cd4f4cf1328bf94ccc",
-        kTearawayUs100DataFiles,
+        kTearaway100DataFiles,
         "CUSA01607 1.00",
         "USA",
         kBase100Layers,
         {},
         nullptr,
+        {},
+        &kTearaway100Display,
+        true,
     },
     {
         "CUSA01607",
@@ -108,7 +128,7 @@ constexpr GameBuild kGameBuilds[] = {
         {},
         nullptr,
         {},
-        &kTearawayDisplay,
+        &kTearaway104Display,
         true,
     },
     {
@@ -175,8 +195,9 @@ std::span<const GameBuild> SupportedBuilds() {
 
 std::span<const GameBuild> TearawayBuilds() {
     static_assert(IsTearawayTitle(kGameBuilds[0].title_id) && IsTearawayTitle(kGameBuilds[1].title_id) &&
-                  IsTearawayTitle(kGameBuilds[2].title_id) && !IsTearawayTitle(kGameBuilds[3].title_id));
-    return std::span(kGameBuilds).first(3);
+                  IsTearawayTitle(kGameBuilds[2].title_id) && IsTearawayTitle(kGameBuilds[3].title_id) &&
+                  !IsTearawayTitle(kGameBuilds[4].title_id));
+    return std::span(kGameBuilds).first(4);
 }
 
 const PackageLayer& FinishedLayer(const GameBuild& build) {

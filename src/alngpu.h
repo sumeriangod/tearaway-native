@@ -57,6 +57,10 @@ void alngpu_choice_set_input(uint32_t (*buttons)(void));
 int alngpu_overlay_captures_input(void);
 /* While the right mouse button aims at the game image, returns the virtual tilt in degrees. */
 int alngpu_guiding_mouse(float *yaw, float *pitch);
+/* While the left mouse button is held over the game, returns the contact in normalized image coordinates. */
+int alngpu_touch_mouse(float *x, float *y);
+float alngpu_gyro_sensitivity(void);
+float alngpu_touch_sensitivity(void);
 /* The SDL gamepad buttons (bit N: button N) of the Options menu's controller shortcut; 0 when it is Off. */
 uint32_t alngpu_options_shortcut_buttons(void);
 /* The SDL scancode of the Visual Diagnostics shortcut; 0 when it is Off. */

@@ -273,35 +273,35 @@ void WindowSDL::UpdateCursor() {
     }
 }
 
-void WindowSDL::UpdateGuidingMouse() {
+void WindowSDL::UpdateMouseInput() {
     float x = 0, y = 0;
-    const bool held = (SDL_GetMouseState(&x, &y) & SDL_BUTTON_RMASK) != 0;
+    const SDL_MouseButtonFlags held = SDL_GetMouseState(&x, &y) & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK);
     const bool allowed = !text_active && !AlnOverlay::CapturesInput() && SDL_GetKeyboardFocus() == window &&
                          SDL_GetMouseFocus() == window;
-    mouse_aim_blocked = held && (mouse_aim_blocked || !allowed);
-    if (!held || mouse_aim_blocked) {
-        mouse_aim.store({}, std::memory_order_relaxed);
-        return;
-    }
-
-    // SDL mouse positions and window sizes are both in logical coordinates, including on high-DPI displays.
+    mouse_blocked = allowed ? mouse_blocked & held : held;
+    const SDL_MouseButtonFlags active = held & ~mouse_blocked;
+    MouseTouch touch;
+    MouseAim aim;
     int w = 0, h = 0;
-    if (!SDL_GetWindowSize(window, &w, &h) || w <= 0 || h <= 0 || render_width <= 0 || render_height <= 0) {
-        mouse_aim.store({}, std::memory_order_relaxed);
-        return;
+    // Both SDL mouse positions and window sizes are in logical coordinates, including at high DPI.
+    if (active && SDL_GetWindowSize(window, &w, &h) && w > 0 && h > 0 && render_width > 0 && render_height > 0) {
+        const auto rect = AlnSettings::Get().presentation.load() == AlnGraphics::Stretch
+                              ? AlnPresentBlit::Stretch(w, h) : AlnPresentBlit::Fit(render_width, render_height, w, h);
+        const float u = std::clamp((x - rect.x0) / std::max(rect.x1 - rect.x0, 1), 0.0f, 1.0f);
+        const float v = std::clamp((y - rect.y0) / std::max(rect.y1 - rect.y0, 1), 0.0f, 1.0f);
+        if (active & SDL_BUTTON_LMASK) touch = {u, v};
+        if (active & SDL_BUTTON_RMASK) {
+            // Project the pointer into a virtual controller tilt. The horizontal field widens with the game image.
+            constexpr float half_vertical_tangent = 0.466308f;
+            constexpr float degrees = 57.29578f;
+            const float horizontal = (1.0f - 2.0f * u) * half_vertical_tangent * float(render_width) / render_height;
+            const float vertical = (1.0f - 2.0f * v) * half_vertical_tangent;
+            aim = {std::atan(horizontal) * degrees,
+                   std::atan2(vertical, std::sqrt(1.0f + horizontal * horizontal)) * degrees};
+        }
     }
-    const auto rect = AlnSettings::Get().presentation.load() == AlnGraphics::Stretch
-                          ? AlnPresentBlit::Stretch(w, h) : AlnPresentBlit::Fit(render_width, render_height, w, h);
-    const float nx = 1.0f - 2.0f * std::clamp((x - rect.x0) / std::max(rect.x1 - rect.x0, 1), 0.0f, 1.0f);
-    const float ny = 1.0f - 2.0f * std::clamp((y - rect.y0) / std::max(rect.y1 - rect.y0, 1), 0.0f, 1.0f);
-    // Project the pointer into a virtual controller tilt. The horizontal field widens with the game image.
-    constexpr float half_vertical_tangent = 0.466308f;
-    constexpr float degrees = 57.29578f;
-    const float horizontal = nx * half_vertical_tangent * float(render_width) / render_height;
-    const float vertical = ny * half_vertical_tangent;
-    mouse_aim.store({std::atan(horizontal) * degrees,
-                     std::atan2(vertical, std::sqrt(1.0f + horizontal * horizontal)) * degrees},
-                    std::memory_order_relaxed);
+    mouse_touch.store(touch, std::memory_order_relaxed);
+    mouse_aim.store(aim, std::memory_order_relaxed);
 }
 
 bool WindowSDL::ReadGuidingMouse(float* yaw, float* pitch) const {
@@ -309,6 +309,14 @@ bool WindowSDL::ReadGuidingMouse(float* yaw, float* pitch) const {
     if (aim.yaw == kIdleMouseYaw) return false;
     *yaw = aim.yaw;
     *pitch = aim.pitch;
+    return true;
+}
+
+bool WindowSDL::ReadTouchMouse(float* x, float* y) const {
+    const MouseTouch touch = mouse_touch.load(std::memory_order_relaxed);
+    if (touch.x < 0.0f) return false;
+    *x = touch.x;
+    *y = touch.y;
     return true;
 }
 
@@ -464,7 +472,7 @@ bool WindowSDL::PollEvents() {
             break;
         }
     }
-    UpdateGuidingMouse();
+    UpdateMouseInput();
     UpdateCursor();
     return is_open;
 }

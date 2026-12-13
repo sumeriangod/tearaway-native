@@ -112,16 +112,14 @@ void DlcPage::Draw(trg::Ui& ui, trg::Task& install_task, const std::string& acti
     }
 
     const bool actions_disabled = !view_.can_install || running || pinned;
-    if (!view_.import_extracted) {
-        ui.Row("Single package", "Install one add-on package (.pkg).");
-        ImGui::BeginDisabled(actions_disabled);
-        if (ImGui::Button(Tr("Install DLC..."), ImVec2(-FLT_MIN, 0)) && actions.install_single) {
-            actions.install_single();
-        }
-        ImGui::EndDisabled();
+    ui.Row("Single package", "Install one add-on package (.pkg).");
+    ImGui::BeginDisabled(actions_disabled);
+    if (ImGui::Button(Tr("Install DLC..."), ImVec2(-FLT_MIN, 0)) && actions.install_single) {
+        actions.install_single();
     }
+    ImGui::EndDisabled();
 
-    ui.Row("Folder", view_.import_extracted ? "Select the folder with your extracted CUSA01607 add-ons."
+    ui.Row("Folder", view_.import_extracted ? "Select a folder containing DLC packages or extracted add-ons."
                                             : "Install recognized .pkg files directly inside a folder.");
     ImGui::BeginDisabled(actions_disabled);
     if (ImGui::Button(Tr(view_.import_extracted ? "Import DLC folder..." : "Install all from folder..."),
@@ -160,7 +158,7 @@ void DlcPage::Draw(trg::Ui& ui, trg::Task& install_task, const std::string& acti
 
     ImGui::PushFont(ui.fonts().semibold, trg::layout::kTextHelp);
     float max_status_w = 0.0f;
-    for (const char* label : {"Installed", "Not installed", "Inactive", "Not used"}) {
+    for (const char* label : {"Installed", "Not installed", "Inactive", "Not used", "Requires 1.04"}) {
         max_status_w = std::max(max_status_w, ImGui::CalcTextSize(Tr(label)).x);
     }
     const float remove_btn_w = std::ceil(ImGui::CalcTextSize(Tr("Remove")).x + 20.0f * scale);

@@ -91,6 +91,7 @@ private:
     std::atomic_uint32_t m_some_event_result{};
 
     std::shared_mutex m_source_mutex{};
+    std::optional<AvState> m_last_resume_rejection{};
     std::atomic_bool m_blank_video = false;
     std::mutex m_state_machine_mutex{};
     std::mutex m_event_handler_mutex{};

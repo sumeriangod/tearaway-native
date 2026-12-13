@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #ifdef _WIN32
+#include <io.h>
 #include <windows.h>
 #include <sys/utime.h>
 /* 64-bit sizes and times; directories are never opened as CRT descriptors. */
@@ -310,6 +311,33 @@ static Listing *list_directory(const char *path) {
     closedir(d);
     return l;
 }
+#ifdef _WIN32
+/* The CRT stat calls truncate timestamps to seconds, which can tie two
+   successive saves. Keep NTFS precision for both guest stat paths. */
+static GuestTimespec save_mtime(const char *guest, FILETIME time) {
+    uint64_t ticks=((uint64_t)time.dwHighDateTime<<32)|time.dwLowDateTime;
+    GuestTimespec result={(int64_t)(ticks/10000000)-INT64_C(11644473600),
+                          (int64_t)(ticks%10000000)*100};
+    /* Tearaway compares only whole seconds and picks profile.0 on a tie.
+       Older work copies can put both writes in the same second. Expose the
+       earlier file one second back to the game, leaving disk times intact. */
+    const char *leaf=strrchr(guest,'/');
+    if (leaf && (!strcmp(leaf,"/profile.0") || !strcmp(leaf,"/profile.1"))) {
+        char other[1024];
+        WIN32_FILE_ATTRIBUTE_DATA attrs;
+        if (!translate(guest,other,sizeof(other))) {
+            size_t last=strlen(other)-1;
+            other[last]=other[last]=='0' ? '1' : '0';
+            if (GetFileAttributesExA(other,GetFileExInfoStandard,&attrs)) {
+                FILETIME t=attrs.ftLastWriteTime;
+                uint64_t sibling=((uint64_t)t.dwHighDateTime<<32)|t.dwLowDateTime;
+                if (ticks<sibling && ticks/10000000==sibling/10000000) --result.sec;
+            }
+        }
+    }
+    return result;
+}
+#endif
 static void convert_stat(const HostStat *s,GuestStat *g) {
     memset(g,0,sizeof(*g));
     g->dev=(uint32_t)s->st_dev; g->ino=(uint32_t)s->st_ino;
@@ -584,6 +612,12 @@ static int64_t do_fstat(int fd,GuestStat *out) {
     if (host_fstat(h,&s)) return -errno;
     convert_stat(&s,out);
     const File *f=get(fd);
+#ifdef _WIN32
+    FILETIME modified;
+    if (f && !strncmp(f->path,"/savedata",9) &&
+        GetFileTime((HANDLE)_get_osfhandle(h),NULL,NULL,&modified))
+        out->mtime=save_mtime(f->path,modified);
+#endif
     if (f && f->overlay) { out->size=(int64_t)f->overlay->length; out->blocks=(out->size+511)/512; }
     return 0;
 }
@@ -594,6 +628,11 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     if (!out) return -EFAULT;
     if (host_stat(path,&s)) return -errno;
     convert_stat(&s,out);
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    if (!strncmp(guest,"/savedata",9) && GetFileAttributesExA(path,GetFileExInfoStandard,&attrs))
+        out->mtime=save_mtime(guest,attrs.ftLastWriteTime);
+#endif
     const Overlay *o=overlay_of(guest);
     if (o && !S_ISDIR(s.st_mode)) { out->size=(int64_t)o->length; out->blocks=(out->size+511)/512; }
     return 0;

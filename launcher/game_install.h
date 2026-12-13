@@ -50,6 +50,7 @@ struct InstallResult {
     std::string detail; // for the log, not the UI
     std::vector<std::string> diagnostics; // kUnsupportedBuild: the package's identity, for the log
     std::string recognition; // a recognized package: its file, build, kind and layer, for the log
+    std::string executable_mismatch_build; // the build identified by metadata when eboot.bin differs
     std::string update_title_id, installed_title_id; // kUpdateForOtherTitle
     std::string installed_label; // kOlderUpdate: the newer installed build
     std::string contained_version; // kAlreadyContainsUpdate: the version the installed complete package already is
