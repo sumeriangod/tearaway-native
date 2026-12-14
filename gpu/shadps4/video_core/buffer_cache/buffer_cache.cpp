@@ -545,11 +545,18 @@ void BufferCache::PrefetchDmaTable(VAddr address) {
 }
 
 void BufferCache::SynchronizeDmaBuffers() {
+    const DmaUploadState state{scheduler.CurrentTick(), memory_tracker->CpuWriteGeneration(),
+                               residency_generation};
+    if (last_dma_upload == state) {
+        return;
+    }
     for (const auto& range : resident_ranges) {
         const VAddr device_addr = range.start << block_shift;
         const u64 size = (range.end - range.start) << block_shift;
         SynchronizeMemory(GetArena(range.start, range.end - 1), device_addr, size, false, false);
     }
+    // Keep the generation from before the sweep so a concurrent write triggers another scan.
+    last_dma_upload = state;
 }
 
 const Buffer* BufferCache::FindArena(u64 first_block, u64 last_block) const {
@@ -696,6 +703,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     if (bind_ranges.Empty()) {
         return;
     }
+    ++residency_generation;
     AlnStats::Timer timer{AlnStats::t_resident};
 
     if (!sparse_arenas) {

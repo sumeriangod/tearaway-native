@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 #include <boost/container/small_vector.hpp>
@@ -280,6 +281,14 @@ private:
         }
     };
     IntervalList<Backing> resident_ranges;
+    struct DmaUploadState {
+        u64 tick;
+        u64 cpu_write_generation;
+        u64 residency_generation;
+        bool operator==(const DmaUploadState&) const = default;
+    };
+    std::optional<DmaUploadState> last_dma_upload;
+    u64 residency_generation{};
 
     u32 arena_memory_type_index{};
     std::vector<u32> backing_memory_types;

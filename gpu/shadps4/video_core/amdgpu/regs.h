@@ -4,7 +4,8 @@
 #pragma once
 
 #include <algorithm>
-#include <bitset>
+#include <array>
+#include <bit>
 #include <cstring>
 #include <vector>
 #include "video_core/amdgpu/regs_color.h"
@@ -199,18 +200,27 @@ union Regs {
 struct RegDirty {
     static constexpr u32 BlockWords = 32;
     static constexpr u32 NumBlocks = Regs::NumRegs / BlockWords;
-    std::bitset<NumBlocks> blocks;
     bool reset = false; ///< ClearState: defaults, then only the blocks marked after it
 
     void Mark(u32 word, u32 count) {
         if (count == 0 || word >= Regs::NumRegs) {
             return;
         }
-        const u32 last = std::min(word + count, Regs::NumRegs) - 1;
+        const u32 last = word + std::min(count, Regs::NumRegs - word) - 1;
         for (u32 block = word / BlockWords; block <= last / BlockWords; ++block) {
-            blocks.set(block);
+            masks[block / MaskBits] |= u64{1} << (block % MaskBits);
         }
     }
+    template <typename Visit>
+    void ForEachMarkedBlock(Visit&& visit) const {
+        // Pack blocks in register order and skip each group with no writes.
+        for (u32 group = 0; group < masks.size(); ++group) {
+            for (u64 bits = masks[group]; bits; bits &= bits - 1) {
+                visit(group * MaskBits + u32(std::countr_zero(bits)));
+            }
+        }
+    }
+
     template <typename T>
     void MarkField(const Regs& regs, const T& field) {
         const auto offset = reinterpret_cast<const u8*>(&field) -
@@ -218,9 +228,13 @@ struct RegDirty {
         Mark(u32(offset / sizeof(u32)), u32((sizeof(T) + sizeof(u32) - 1) / sizeof(u32)));
     }
     void Clear() {
-        blocks.reset();
+        masks.fill(0);
         reset = false;
     }
+
+private:
+    static constexpr u32 MaskBits = 64;
+    std::array<u64, (NumBlocks + MaskBits - 1) / MaskBits> masks{};
 };
 
 struct RegDelta {
@@ -232,13 +246,11 @@ struct RegDelta {
         reset = dirty.reset;
         blocks.clear();
         words.clear();
-        for (u32 block = 0; block < RegDirty::NumBlocks; ++block) {
-            if (dirty.blocks.test(block)) {
-                blocks.push_back(u16(block));
-                const u32* src = regs.reg_array.data() + block * RegDirty::BlockWords;
-                words.insert(words.end(), src, src + RegDirty::BlockWords);
-            }
-        }
+        dirty.ForEachMarkedBlock([&](u32 block) {
+            blocks.push_back(u16(block));
+            const u32* src = regs.reg_array.data() + block * RegDirty::BlockWords;
+            words.insert(words.end(), src, src + RegDirty::BlockWords);
+        });
     }
     void Apply(Regs& regs) const {
         if (reset) {

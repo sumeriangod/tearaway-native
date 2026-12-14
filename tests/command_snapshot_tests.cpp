@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "video_core/amdgpu/command_memory.h"
+#include "video_core/amdgpu/regs.h"
 
 namespace {
 
@@ -432,6 +433,52 @@ void LiverpoolReadsCommandMemoryInPlace() {
     CHECK(Before(compute, "WritesUnreadCommands(\"compute\", opcode,", "rasterizer->CopyBuffer(dst_addr, src_addr, num_bytes, false, false);"));
 }
 
+void DirtyRegisterBlocksRetainOrderAndValues() {
+    using AmdGpu::RegDirty;
+    using AmdGpu::Regs;
+    constexpr u32 last = RegDirty::NumBlocks - 1;
+    constexpr u32 words = RegDirty::BlockWords;
+    RegDirty dirty;
+    std::vector<u32> found;
+    const auto collect = [&] {
+        found.clear();
+        dirty.ForEachMarkedBlock([&](u32 block) { found.push_back(block); });
+    };
+    dirty.Mark(Regs::NumRegs, 1);
+    dirty.Mark(10, 0);
+    collect();
+    CHECK(found.empty());
+
+    dirty.Mark(last * words, ~u32{0});
+    dirty.Mark(64 * words - 1, 2);
+    dirty.Mark(0, 1);
+    dirty.Mark(64 * words, words);
+    collect();
+    const std::vector<u32> expected{0, 63, 64, last};
+    CHECK(found == expected);
+
+    Regs regs{.reg_array = {}};
+    for (u32 i = 0; i < Regs::NumRegs; ++i) {
+        regs.reg_array[i] = i ^ 0xabcd;
+    }
+    dirty.reset = true;
+    AmdGpu::RegDelta delta;
+    delta.Capture(regs, dirty);
+    CHECK(delta.reset);
+    CHECK(std::ranges::equal(delta.blocks, expected));
+    CHECK(delta.words.size() == expected.size() * words);
+    if (delta.words.size() == expected.size() * words) {
+        for (size_t i = 0; i < expected.size(); ++i) {
+            const auto offset = i * words;
+            CHECK(std::equal(delta.words.begin() + offset, delta.words.begin() + offset + words,
+                             regs.reg_array.begin() + expected[i] * words));
+        }
+    }
+    dirty.Clear();
+    collect();
+    CHECK(found.empty() && !dirty.reset);
+}
+
 } // namespace
 
 int main() {
@@ -445,6 +492,7 @@ int main() {
     IndirectBufferRangesAreValidated();
     GuestCompletionFollowsRecordedDraws();
     LiverpoolReadsCommandMemoryInPlace();
+    DirtyRegisterBlocksRetainOrderAndValues();
     std::printf("command memory tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

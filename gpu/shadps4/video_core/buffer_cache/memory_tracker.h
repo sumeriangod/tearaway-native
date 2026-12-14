@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <mutex>
 #include <type_traits>
@@ -27,6 +28,10 @@ public:
 public:
     explicit MemoryTracker(PageManager& tracker_) : tracker{&tracker_} {}
     ~MemoryTracker() = default;
+
+    u64 CpuWriteGeneration() const {
+        return cpu_write_generation.load(std::memory_order_acquire);
+    }
 
     /// Returns true if a region has been modified from the CPU
     bool IsRegionCpuModified(VAddr query_cpu_addr, u64 query_size) noexcept {
@@ -52,6 +57,7 @@ public:
                                 manager->template ChangeRegionState<Type::CPU, true>(
                                     manager->GetCpuAddr() + offset, size);
                             });
+        cpu_write_generation.fetch_add(1, std::memory_order_release);
     }
 
     /// aln: see RegionManager::ExtendWriteFault.
@@ -61,6 +67,7 @@ public:
                                 std::scoped_lock lk{manager->lock};
                                 manager->ExtendWriteFault(manager->GetCpuAddr() + offset, size);
                             });
+        cpu_write_generation.fetch_add(1, std::memory_order_release);
     }
 
     /// aln: GuestWriteThrough::Apply's page step; decided under the region lock like InvalidateRegion.
@@ -81,6 +88,7 @@ public:
                 runs.push_back(run);
             }
         });
+        cpu_write_generation.fetch_add(1, std::memory_order_release);
         return runs;
     }
 
@@ -116,6 +124,7 @@ public:
                     on_flush();
                 }
             });
+        cpu_write_generation.fetch_add(1, std::memory_order_release);
     }
 
     /// Call 'func' for each CPU modified range and unmark those pages as CPU modified
@@ -228,6 +237,7 @@ private:
         top_tier[page_index] = new_manager;
     }
 
+    std::atomic<u64> cpu_write_generation{0};
     PageManager* tracker;
     std::deque<std::array<RegionManager, MANAGER_POOL_SIZE>> manager_pool;
     std::vector<RegionManager*> free_managers;

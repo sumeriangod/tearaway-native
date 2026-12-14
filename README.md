@@ -6,14 +6,12 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.4
+## What's new in v0.2.5
 
-- The Squirrel King's first photo can now finish even if the game supplies an invalid focus distance. In that case the camera takes a sharp picture without depth of field.
-- Press **D-pad Up** to level a gyro controller, including roll. See [Controls](#controls) for the crown and camera.
-- Fixed flickering shadows and lighting on the approach to the pier in the Monoliths.
-- On EU and USA 1.04, startup prepares 680 shader variants and 1,243 pipelines gathered across 18 chapters. The 1.00 catalog now includes 289 variants and 395 pipelines, including effects from the camera. Allow extra time for the first launch after updating.
+- The opening sequence and the orchard checkpoint after the Squirrel King's camera tutorial run more smoothly on our test PC. The Vulkan renderer spends less CPU time checking unchanged buffers and collecting graphics register updates.
+- The improvements apply automatically. The 60 FPS target, shadows and paper effects keep their existing settings. Shader preparation can still cause brief stalls after launch.
 
-[Windows v0.2.4 release notes](docs/releases/v0.2.4.md) · [Windows v0.2.3 release notes](docs/releases/v0.2.3.md) · [Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+[Windows v0.2.5 release notes](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(tearaway_unfolded VERSION 0.2.4 LANGUAGES C CXX)
+project(tearaway_unfolded VERSION 0.2.5 LANGUAGES C CXX)
 set(ALN_PORT_VERSION "${PROJECT_VERSION}")
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -629,7 +629,7 @@ target_compile_options(aln-audio-backlog-tests PRIVATE -Wall -Wextra -Werror)
 # default build.
 add_executable(aln-command-snapshot-tests EXCLUDE_FROM_ALL tests/command_snapshot_tests.cpp)
 set_target_properties(aln-command-snapshot-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-target_include_directories(aln-command-snapshot-tests PRIVATE gpu/shadps4)
+target_include_directories(aln-command-snapshot-tests PRIVATE gpu/shim gpu/shadps4)
 target_compile_definitions(aln-command-snapshot-tests PRIVATE ALN_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_compile_options(aln-command-snapshot-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(aln-command-snapshot-tests PRIVATE Threads::Threads)
