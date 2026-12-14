@@ -809,6 +809,18 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
             return {merged_image_id, -1, -1};
         }
 
+        // BlockDim compares pitch and height. The paper shadow map changes its visible
+        // width as the camera moves, and normalized UVs use the Vulkan image width.
+        if (binding == BindingType::Texture && True(cache_image.flags & ImageFlagBits::Aliased) &&
+            image_info.size.width != cache_image.info.size.width) {
+            const auto it = alias_states.find(image_info.guest_address);
+            if (it != alias_states.end() && IsLiveImage(it->second.backing, it->second.backing_uid) &&
+                NeedsSeparateSampledWidth(slot_images[it->second.backing].info, cache_image.info,
+                                          image_info)) {
+                return {merged_image_id, -1, -1};
+            }
+        }
+
         if (const auto depth_image_id = ResolveDepthOverlap(image_info, binding, cache_image_id)) {
             return {depth_image_id, -1, -1};
         }

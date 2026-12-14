@@ -46,4 +46,14 @@ std::optional<Extent3D> GetAliasCopyExtent(const ImageInfo& src, const ImageInfo
     };
 }
 
+bool NeedsSeparateSampledWidth(const ImageInfo& backing, const ImageInfo& cached,
+                               const ImageInfo& sampled) {
+    // Both widths must be backed by the same surface, including when the crop grows.
+    return cached.size.width != sampled.size.width && !sampled.props.is_block &&
+           sampled.resources.layers == 1 && cached.resources.layers == 1 &&
+           sampled.size.depth == 1 && cached.size.depth == 1 &&
+           GetAliasCopyExtent(backing, sampled) == sampled.size &&
+           GetAliasCopyExtent(backing, cached) == cached.size;
+}
+
 } // namespace VideoCore

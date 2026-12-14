@@ -61,10 +61,10 @@ static const int32_t button_menu[] = {
     BADGE(72,40), CUTOUT(21,9,55,14), CUTOUT(21,18,55,23), CUTOUT(21,27,55,32),
 };
 static const int32_t button_view[] = {
-    BADGE(82,40), MOVE(30,9), LINE(61,9), LINE(61,25), LINE(52,25), LINE(52,31),
-    LINE(21,31), LINE(21,15), LINE(30,15), LINE(30,9),
-    MOVE(26,20), LINE(26,27), LINE(47,27), LINE(47,25), LINE(30,25), LINE(30,20), LINE(26,20),
-    MOVE(35,13), LINE(35,21), LINE(56,21), LINE(56,13), LINE(35,13),
+    BADGE(59,38), MOVE(20,8), LINE(51,8), LINE(51,24), LINE(42,24), LINE(42,30),
+    LINE(11,30), LINE(11,14), LINE(20,14), LINE(20,8),
+    MOVE(16,19), LINE(16,26), LINE(37,26), LINE(37,24), LINE(20,24), LINE(20,19), LINE(16,19),
+    MOVE(25,12), LINE(25,20), LINE(46,20), LINE(46,12), LINE(25,12),
 };
 
 enum { XBOX_GLYPH_BASE = 0xf400 };
@@ -75,9 +75,9 @@ static const struct {
 } glyphs[] = {
 #define GLYPH(character, path) {character, path, sizeof(path)/sizeof(*path)}
     GLYPH(0xe130, button_lb), GLYPH(0xe131, button_lt), GLYPH(0xe132, button_ls),
-    GLYPH(0xe133, button_rb), GLYPH(0xe134, button_rt), GLYPH(0xe135, button_rs),
-    GLYPH(0xe137, button_menu), GLYPH(0xe140, button_view),
-    GLYPH(0xe167, face_y), GLYPH(0xe169, face_b), GLYPH(0xe16a, button_view),
+    GLYPH(0xe133, button_view), GLYPH(0xe134, button_rt), GLYPH(0xe135, button_rs),
+    GLYPH(0xe137, button_menu), GLYPH(0xe140, button_rb),
+    GLYPH(0xe167, face_y), GLYPH(0xe169, face_b), GLYPH(0xe16a, button_rb),
     GLYPH(0xe16b, face_x), GLYPH(0xe16c, face_a), GLYPH(0xe16d, button_menu),
     GLYPH(0xe16f, face_a),
 #undef GLYPH

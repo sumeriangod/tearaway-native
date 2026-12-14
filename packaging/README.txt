@@ -28,9 +28,10 @@ compatible NVIDIA RTX GPU. Vulkan uses FSR 3.1 when DLSS is unavailable.
 The FSR 3.1 and DLSS modes are experimental.
 
 Xbox touchpad controls
-Press Back (Xbox 360) or View (Xbox One / Series) to open presents.
-Hold Back / View and flick the right stick in the direction of the swipe.
+Press RB to bounce on drums or open presents. View / Back acts as R1.
+Hold RB and flick the right stick in the direction of the swipe.
 For wind, flick up. Let the stick return to the center before another swipe.
+To draw, hold L3 first, then hold RB and move the right stick. Release RB to lift.
 On DualShock 4 or DualSense, use the touch surface directly.
 
 Original PC runtime by saulob. Renderer derived from shadPS4.

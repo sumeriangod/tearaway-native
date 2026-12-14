@@ -80,7 +80,7 @@ _Static_assert(sizeof(SearchCond)==64 && sizeof(SearchResult)==56,"dir name sear
 enum { PH_LOCK, PH_RECOVER, PH_COPY, PH_SYNC, PH_MARK, PH_SWAP, PH_CLEANUP, PHASES };
 static const char *const phase_names[PHASES]={"lock wait","recovery","work copy","file sync","commit mark","swap","cleanup"};
 #define SLOW_MOUNT_MS 250
-typedef struct { uint64_t ms[PHASES], files, bytes; } SaveTiming;
+typedef struct { uint64_t ms[PHASES], files, bytes, reused; } SaveTiming;
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
@@ -260,33 +260,123 @@ static int copy_file(const char *from, const char *to) {
     ok&=!fclose(out);
     return ok ? 0 : -1;
 }
+/* An interrupted enumeration must never turn a partial tree into a complete save. */
+static struct dirent *next_entry(DIR *d, int *error) {
+    errno=0;
+#ifdef _WIN32
+    SetLastError(ERROR_SUCCESS);
+#endif
+    struct dirent *entry=readdir(d);
+    if (!entry) {
+#ifdef _WIN32
+        DWORD code=GetLastError();
+        if (code!=ERROR_NO_MORE_FILES && (code!=ERROR_SUCCESS || errno)) *error=-1;
+#else
+        if (errno) *error=-1;
+#endif
+    }
+    return entry;
+}
 static int copy_tree(const char *from, const char *to) {
-    if (make_dirs(to)) return -1;
+    /* Never write through a link left in a work directory by an interrupted commit. */
+    if (mkdir(to,0755)) return -1;
     DIR *d=opendir(from);
     if (!d) return -1;
     int r=0;
-    for (struct dirent *e;!r && (e=readdir(d));) {
+    for (struct dirent *e;!r && (e=next_entry(d,&r));) {
         if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
         char a[1100], b[1100];
-        snprintf(a,sizeof(a),"%s/%s",from,e->d_name);
-        snprintf(b,sizeof(b),"%s/%s",to,e->d_name);
+        if ((size_t)snprintf(a,sizeof(a),"%s/%s",from,e->d_name)>=sizeof(a) ||
+            (size_t)snprintf(b,sizeof(b),"%s/%s",to,e->d_name)>=sizeof(b)) { r=-1; break; }
         r=is_dir(a) ? copy_tree(a,b) : copy_file(a,b);
     }
     closedir(d);
     return r;
 }
-static int sync_tree(const char *path, SaveTiming *t) {
+#ifdef _WIN32
+/* Only after unmount, reuse an already committed file if both its bytes and
+ * exact write time match. A writable mount always has independent files. */
+static int same_saved_file(HANDLE a, HANDLE b) {
+    BY_HANDLE_FILE_INFORMATION x,y;
+    if (!GetFileInformationByHandle(a,&x) || !GetFileInformationByHandle(b,&y) ||
+        ((x.dwFileAttributes|y.dwFileAttributes)&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_READONLY)) ||
+        x.nNumberOfLinks!=1 || y.nNumberOfLinks!=1 ||
+        CompareFileTime(&x.ftLastWriteTime,&y.ftLastWriteTime) ||
+        x.nFileSizeHigh!=y.nFileSizeHigh || x.nFileSizeLow!=y.nFileSizeLow) return 0;
+    uint64_t left=((uint64_t)x.nFileSizeHigh<<32)|x.nFileSizeLow;
+    char first[16384], second[16384];
+    while (left) {
+        DWORD n=left>sizeof(first) ? sizeof(first) : (DWORD)left, na, nb;
+        if (!ReadFile(a,first,n,&na,NULL) || na!=n || !ReadFile(b,second,n,&nb,NULL) || nb!=n ||
+            memcmp(first,second,n)) return 0;
+        left-=n;
+    }
+    return 1;
+}
+
+/* Keep the staged copy until the link is in place. Unsupported volumes and
+ * sharing violations fall back to flushing that copy as usual. */
+static int reuse_saved_file(const char *previous, const char *staged) {
+    HANDLE a=CreateFileA(previous,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if (a==INVALID_HANDLE_VALUE) return 0;
+    HANDLE b=CreateFileA(staged,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    int same=b!=INVALID_HANDLE_VALUE && same_saved_file(a,b);
+    if (b!=INVALID_HANDLE_VALUE) CloseHandle(b);
+    int result=0;
+    char temp[1120];
+    snprintf(temp,sizeof(temp),"%s" TEMP_SUFFIX,staged);
+    if (same && CreateHardLinkA(temp,previous,NULL)) {
+        if (!replace_file(temp,staged)) result=1;
+        else if (!DeleteFileA(temp)) result=-1;
+    }
+    CloseHandle(a);
+    return result;
+}
+#endif
+
+static int sync_tree(const char *path, const char *previous, SaveTiming *t) {
+#ifdef _WIN32
+    if (GetFileAttributesA(path)&FILE_ATTRIBUTE_REPARSE_POINT) return -1;
+    if (previous && (GetFileAttributesA(previous)&FILE_ATTRIBUTE_REPARSE_POINT)) previous=NULL;
+#endif
     DIR *d=opendir(path);
     if (!d) return -1;
     int r=0;
-    for (struct dirent *e;!r && (e=readdir(d));) {
+    /* Finish enumerating before replacing any entries in this directory. */
+    typedef struct FileName { struct FileName *next; char name[]; } FileName;
+    FileName *names=NULL;
+    for (struct dirent *e;(e=next_entry(d,&r));) {
         if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
-        char child[1100];
-        snprintf(child,sizeof(child),"%s/%s",path,e->d_name);
-        r=is_dir(child) ? sync_tree(child,t) : sync_file(child,t);
+        FileName *item=malloc(sizeof(*item)+strlen(e->d_name)+1);
+        if (!item) { r=-1; break; }
+        strcpy(item->name,e->d_name);
+        item->next=names;
+        names=item;
     }
     closedir(d);
-    sync_dir(path);
+    while (names) {
+        FileName *item=names;
+        names=item->next;
+        char child[1100], old[1100];
+        if ((size_t)snprintf(child,sizeof(child),"%s/%s",path,item->name)>=sizeof(child)) r=-1;
+        if (previous && (size_t)snprintf(old,sizeof(old),"%s/%s",previous,item->name)>=sizeof(old)) r=-1;
+        free(item);
+        if (r) continue;
+        if (is_dir(child)) {
+            r=sync_tree(child,previous ? old : NULL,t);
+            continue;
+        }
+#ifdef _WIN32
+        /* Always flush the root files, including both profiles and .transaction. */
+        if (previous && !ends_with(path,WORK_SUFFIX)) {
+            int reused=reuse_saved_file(old,child);
+            if (reused<0) { r=-1; continue; }
+            if (reused) { ++t->reused; continue; }
+        }
+#endif
+        r=sync_file(child,t);
+    }
+    if (!r) sync_dir(path);
     return r;
 }
 static void sibling(const char *host, const char *suffix, char *out, size_t size) { snprintf(out,size,"%s%s",host,suffix); }
@@ -312,6 +402,7 @@ static int recover(const char *host) {
         printf("Save: finished the interrupted save of '%s'\n",leaf(host));
     } else if (is_dir(work)) {
         remove_tree(work);
+        if (is_dir(work)) return -1;
         printf("Save: dropped unsaved changes of '%s' (the game stopped before saving)\n",leaf(host));
     }
     if (is_dir(old)) {
@@ -322,7 +413,7 @@ static int recover(const char *host) {
             printf("Save: restored the previous copy of '%s'\n",leaf(host));
         }
     }
-    if (marked) remove(marker);
+    if (marked && remove(marker)) return -1;
     return 0;
 }
 /* The work copy is flushed, marked complete, then renamed in place of the save. 0: done; 1: complete but not swapped
@@ -333,7 +424,7 @@ static int commit(const char *host, const char *work, Stopwatch *w) {
     sibling(host,COMMIT_SUFFIX,marker,sizeof(marker));
     parent_of(host,dir,sizeof(dir));
     enter(w,PH_SYNC);
-    int failed=sync_tree(work,w->timing);
+    int failed=sync_tree(work,host,w->timing);
     if (!failed) { enter(w,PH_MARK); failed=write_file_atomic(marker,"",0); }
     if (failed) { enter(w,PH_CLEANUP); remove(marker); remove_tree(work); return -1; }
     enter(w,PH_SWAP);
@@ -541,13 +632,14 @@ static void finish_save(uint64_t seq, const SaveTiming *t, int failed) {
 static void print_save(const char *name, int committed, uint64_t seq, const SaveTiming *t, uint64_t mount_ms, uint64_t game_ms) {
     const int slowest=slowest_phase(t);
     const uint64_t total=phases_ms(t,0,PHASES-1);
-    char detail[300];
+    char detail[340], reuse[48]="";
+    if (t->reused) snprintf(reuse,sizeof(reuse),", %llu reused",(unsigned long long)t->reused);
     snprintf(detail,sizeof(detail),
              " (save data operation %llu: %llu ms, slowest %s %llu ms; mount %llu ms, game %llu ms, commit %llu ms, "
-             "lock wait %llu ms; %llu files, %llu bytes)",
+             "lock wait %llu ms; %llu files, %llu bytes%s)",
              (unsigned long long)seq,(unsigned long long)total,phase_names[slowest],(unsigned long long)t->ms[slowest],
              (unsigned long long)mount_ms,(unsigned long long)game_ms,(unsigned long long)(total-mount_ms),
-             (unsigned long long)t->ms[PH_LOCK],(unsigned long long)t->files,(unsigned long long)t->bytes);
+             (unsigned long long)t->ms[PH_LOCK],(unsigned long long)t->files,(unsigned long long)t->bytes,reuse);
     if (committed==0) printf("Save: '%s' written%s\n",name,detail);
     else if (committed>0) printf("Save: '%s' written; its folder is swapped in at the next mount%s\n",name,detail);
     else printf("Save: '%s' could not be written; the previous save is kept%s\n",name,detail);
@@ -591,7 +683,7 @@ static ABI int32_t save_umount_untimed(const MountPoint *point) {
     }
     pthread_mutex_unlock(&lock);
     for (int i=0;i<PHASES;++i) total.ms[i]+=timing.ms[i];
-    total.files+=timing.files; total.bytes+=timing.bytes;
+    total.files+=timing.files; total.bytes+=timing.bytes; total.reused+=timing.reused;
     if (writable) finish_save(seq,&total,committed<0);
     release(w.a);
     runtime_thread_note_wait(NULL,0);

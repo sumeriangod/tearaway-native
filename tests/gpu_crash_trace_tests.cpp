@@ -25,6 +25,7 @@
 #include "shader_recompiler/backend/spirv/geometry_output.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
+#include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/image.h"
 
 extern "C" void alngpu_set_fatal_stop(void (*stop)(const char* what, int status));
@@ -697,6 +698,31 @@ bool RegionsInside(const Vulkan::ImageCopyRegions& regions, const VideoCore::Ima
 
 Vulkan::ImageCopyRegions CopyRegions(const VideoCore::ImageInfo& src, const VideoCore::ImageInfo& dst) {
     return MakeImageCopyRegions(src, dst, vk::ImageAspectFlagBits::eColor, vk::ImageAspectFlagBits::eColor);
+}
+
+void OrchardShadowWidth() {
+    auto target = CopyInfo(ImageType::Color2D, 2048, 2048, 1, 1, 1);
+    target.pixel_format = vk::Format::eR16G16Sfloat;
+    target.num_bits = 32;
+    target.pitch = 2048;
+    target.guest_address = 0x100000;
+    target.UpdateSize();
+
+    auto narrow = target;
+    narrow.size = {704, 720, 1};
+    narrow.UpdateSize();
+    auto wide = narrow;
+    wide.size.width = 720;
+    wide.UpdateSize();
+    CHECK(narrow.BlockDim() == wide.BlockDim() && narrow.guest_size == wide.guest_size);
+    CHECK(GetAliasCopyExtent(target, narrow) == narrow.size);
+    CHECK(GetAliasCopyExtent(target, wide) == wide.size);
+    CHECK(NeedsSeparateSampledWidth(target, narrow, wide));
+    CHECK(NeedsSeparateSampledWidth(target, wide, narrow));
+    CHECK(!NeedsSeparateSampledWidth(target, wide, wide));
+    CHECK(!NeedsSeparateSampledWidth(narrow, narrow, wide));
+    narrow.pitch = 1024;
+    CHECK(!NeedsSeparateSampledWidth(target, wide, narrow));
 }
 
 void CampfireMipOverlap() {
@@ -1402,6 +1428,7 @@ int main(int argc, char** argv) {
     DepthRedirectNeedsTheViewRange();
     DepthLinkLifetime();
     DepthRedirectChecksTheViewRange();
+    OrchardShadowWidth();
     CampfireMipOverlap();
     ReportCopyStaysInsideBothImages();
     VolumeCopiesStayInsideBothImages();

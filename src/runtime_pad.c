@@ -93,6 +93,7 @@ typedef struct {
     bool opened;
     int32_t user;
     SDL_Gamepad *gamepad;
+    bool xbox;
     uint8_t connected_count;
     int hold_after_capture;
     AlnShortcutLatch options_shortcut;
@@ -323,11 +324,9 @@ static void refresh_gamepads(void) {
         if (!g) continue;
         const int slot=free_slot();
         slots[slot].gamepad=g;
-        if (slot==0) {
-            const SDL_GamepadType type=SDL_GetGamepadType(g);
-            atomic_store_explicit(&player_one_xbox, type==SDL_GAMEPAD_TYPE_XBOX360 || type==SDL_GAMEPAD_TYPE_XBOXONE,
-                                  memory_order_relaxed);
-        }
+        const SDL_GamepadType type=SDL_GetGamepadType(g);
+        slots[slot].xbox=type==SDL_GAMEPAD_TYPE_XBOX360 || type==SDL_GAMEPAD_TYPE_XBOXONE;
+        if (slot==0) atomic_store_explicit(&player_one_xbox,slots[slot].xbox,memory_order_relaxed);
         /* SDL reports only the sensors that are enabled. */
         const bool gyro=SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
         if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true);
@@ -369,7 +368,7 @@ static ButtonMap pad_map={{
     {SDL_GAMEPAD_BUTTON_DPAD_UP,BTN_UP}, {SDL_GAMEPAD_BUTTON_DPAD_DOWN,BTN_DOWN},
     {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
 },15};
-static ButtonMap key_map;
+static ButtonMap xbox_map, key_map;
 static AlnKeyMap keys;
 void runtime_pad_set_settings(const char *settings_file) { snprintf(keys_file,sizeof(keys_file),"%s",settings_file ? settings_file : ""); }
 
@@ -434,9 +433,24 @@ static void load_button_maps(void) {
     if (loaded) return;
     loaded=true;
     load_key_map();
+    /* Keep the left thumb on the stick while bouncing on drums. User remaps win. */
+    xbox_map=pad_map;
+    apply_button_map(&xbox_map,"touchpad=rightshoulder,r1=back",false);
+    apply_button_map(&xbox_map,getenv("ALN_PAD_MAP"),false);
     const int pad=apply_button_map(&pad_map,getenv("ALN_PAD_MAP"),false);
     const int keys=apply_button_map(&key_map,getenv("ALN_KEY_MAP"),true);
     if (pad || keys) printf("Runtime: pad map: %d gamepad and %d keyboard buttons remapped\n",pad,keys);
+}
+
+static uint32_t gamepad_buttons(int slot, uint32_t hidden) {
+    const ButtonMap *map=slots[slot].xbox ? &xbox_map : &pad_map;
+    uint32_t buttons=0;
+    for (size_t i=0;i<map->count;++i) {
+        const int source=map->entries[i].source;
+        if (source>=0 && source<32 && (hidden & ALN_PAD_BIT(source))) continue;
+        if (SDL_GetGamepadButton(slots[slot].gamepad,(SDL_GamepadButton)source)) buttons|=map->entries[i].ps;
+    }
+    return buttons;
 }
 
 /* Player 1 is always connected: the keyboard stands in for a missing gamepad. */
@@ -486,11 +500,7 @@ static void sample_host(int slot, PadData *d) {
         if (slots[slot].noclip_reset.hide_chord) hidden|=lb_rb & ALN_NOCLIP_RESET_BUTTONS;
     }
     if (g) {
-        for (size_t i=0;i<pad_map.count;++i) {
-            const int source=pad_map.entries[i].source;
-            if (source>=0 && source<32 && (hidden & ALN_PAD_BIT(source))) continue;
-            if (SDL_GetGamepadButton(g,(SDL_GamepadButton)source)) d->buttons|=pad_map.entries[i].ps;
-        }
+        d->buttons=gamepad_buttons(slot,hidden);
         const uint32_t mapped=d->buttons;
         const int16_t host_x=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX), host_y=SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY);
         d->left_x=aln_stick_axis(host_x); d->left_y=aln_stick_axis(host_y);
@@ -653,9 +663,7 @@ static uint32_t host_buttons(void) {
     uint32_t buttons=0;
     load_button_maps();
     refresh_gamepads();
-    SDL_Gamepad *g=slots[0].gamepad;
-    if (g) for (size_t i=0;i<pad_map.count;++i)
-        if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) buttons|=pad_map.entries[i].ps;
+    if (slots[0].gamepad) buttons=gamepad_buttons(0,0);
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     if (k) for (size_t i=0;i<key_map.count;++i) if (k[key_map.entries[i].source]) buttons|=key_map.entries[i].ps;
     return buttons;
@@ -687,7 +695,7 @@ static void sample_player1_scripts(PadData *d) {
     if (injected.buttons & BTN_R2) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
-    // Let ALN_PAD_FILE exercise the same L3 + View drawing gesture as an Xbox pad.
+    // Let ALN_PAD_FILE exercise the same L3 + RB drawing gesture as an Xbox pad.
     static StickDraw draw;
     static StickSwipe swipe;
     const uint32_t chord=BTN_L3|BTN_TOUCHPAD;

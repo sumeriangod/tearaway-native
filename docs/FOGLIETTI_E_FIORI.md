@@ -32,6 +32,12 @@ La correzione in `EmitUnpackSnorm4x8` calcola la normalizzazione scomponendo `1/
 - Sulla GPU, per ciascuno dei due export shader rigenerati, tutti i 256 valori possibili su ciascuno dei quattro canali coincidono bit per bit con il riferimento CPU. [Procedura e risultati del test locale](../private/analysis/plant_snorm_probe/README.md)
 - La prova in gioco con la build finale e la cache già popolata mostra i foglietti in piedi e, sotto il fascio di luce vicino al ceppo degli scoiattoli, i petali rosa con il centro giallo. Le immagini e i dati di prova sono conservati nella cartella locale `private/`. [Fotogramma originale a 1920 × 1080](../private/runs/plant_flowers_fixed_final_field_detail_lit.png)
 
+## Le ombre nel frutteto
+
+Accanto ai fiori bianchi, ruotando la telecamera, le ombre dei quattro foglietti a sinistra del personaggio potevano spostarsi di lato e restare ferme nella posizione sbagliata. La mappa delle ombre occupa una superficie da 2048×2048. La porzione che il terreno legge cambia con l’inquadratura.
+
+Due porzioni da 704×720 e 720×720 hanno la stessa altezza e lo stesso passo di riga in memoria. La cache Vulkan poteva riutilizzare la prima per la seconda. Con le coordinate normalizzate, la differenza di larghezza spostava il punto di lettura dell’ombra. Ora la cache distingue le due larghezze quando la superficie di origine può fornire entrambe le immagini. Il test `OrchardShadowWidth` copre le variazioni in entrambe le direzioni.
+
 ## Il falò del primo livello
 
 I foglietti in piedi si vedono anche lungo il bordo del falò. Dopo l’incontro al pozzo, si distinguono bene illuminando il terreno accanto al tronco. [Falò acceso](../private/runs/capitolo1_verifica/falo_acceso.png) · [Foglietti illuminati](../private/runs/capitolo1_verifica/foglietti_al_falo_illuminati.png)

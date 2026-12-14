@@ -1804,9 +1804,9 @@ private:
         }
         ui.Info("Controller", "PlayStation and Xbox controllers recognized by SDL work automatically.");
         ui.Info("Touchpad on Xbox",
-                "Back / View clicks the touchpad. Hold it and flick the right stick to swipe. Center the stick to swipe again.");
+                "Press RB for drums and presents. Hold RB and flick the right stick to swipe. View / Back acts as R1.");
         ui.Info("Draw with a controller",
-                "Hold the left stick button, then hold Back / View and draw with the right stick. Release Back / View to lift.");
+                "On Xbox, hold the left stick button, then hold RB and draw with the right stick. Release RB to lift.");
         ui.Info("Draw with the mouse", "Hold the left mouse button and drag. Release to lift, or click briefly to tap.");
         ui.Info("Guiding Light with mouse",
                 "Hold the right mouse button and move the mouse while the light is available. Release to drop what you are dragging.");

@@ -14,4 +14,7 @@ struct ImageInfo;
 [[nodiscard]] std::optional<Extent3D> GetAliasCopyExtent(const ImageInfo& src,
                                                          const ImageInfo& dst);
 
+[[nodiscard]] bool NeedsSeparateSampledWidth(const ImageInfo& backing, const ImageInfo& cached,
+                                             const ImageInfo& sampled);
+
 } // namespace VideoCore

@@ -816,6 +816,88 @@ static void test_commit_failures(void) {
     CHECK(save_umount(&r.point) == 0 && no_leftovers_of(user_a, "EXPLOSION"));
 }
 
+#ifdef _WIN32
+static void test_autosave_attachments(void) {
+    MountResult r;
+    char photos[700], original[740], staged[740], stable[740], pending[740], removed[740], text[64], log[2048];
+    use_profile(user_a);
+    runtime_savedata_set_test_hooks(NULL, NULL);
+    snprintf(log_path, sizeof(log_path), "%s/attachments-log.txt", root);
+    CHECK(mount_save("photos", MODE_RDWR | MODE_CREATE, &r) == 0);
+    save_path(user_a, "photos.aln-work/snaps", photos, sizeof(photos));
+    CHECK(make_dir(photos) == 0);
+    save_path(user_a, "photos/snaps/1.jpg", original, sizeof(original));
+    save_path(user_a, "photos.aln-work/snaps/1.jpg", staged, sizeof(staged));
+    save_path(user_a, "photos/snaps/2.jpg", stable, sizeof(stable));
+    save_path(user_a, "photos.aln-work/snaps/2.jpg", pending, sizeof(pending));
+    save_path(user_a, "photos.aln-work/snaps/3.jpg", removed, sizeof(removed));
+    write_text(staged, "first");
+    write_text(pending, "keep");
+    write_text(removed, "delete");
+    guest_write(r.point.data, "profile");
+    CHECK(save_umount(&r.point) == 0);
+
+    char probe[740];
+    save_path(user_a, "photos/snaps/probe", probe, sizeof(probe));
+    int links = CreateHardLinkA(probe, stable, NULL);
+    if (links) CHECK(DeleteFileA(probe));
+    CHECK(mount_save("photos", MODE_RDWR, &r) == 0);
+    /* A replacement can match the old file's size and exact timestamp. */
+    WIN32_FILE_ATTRIBUTE_DATA attrs;
+    CHECK(GetFileAttributesExA(original, GetFileExInfoStandard, &attrs));
+    write_text(staged, "other");
+    HANDLE h = CreateFileA(staged, FILE_WRITE_ATTRIBUTES, 0, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) {
+        CHECK(SetFileTime(h, NULL, NULL, &attrs.ftLastWriteTime));
+        CloseHandle(h);
+    }
+    read_text(original, text, sizeof(text));
+    CHECK(!strcmp(text, "first"));
+    CHECK(remove(removed) == 0);
+    capture_begin();
+    int32_t result = save_umount(&r.point);
+    capture_end(log, sizeof(log));
+    CHECK(result == 0 && no_leftovers_of(user_a, "photos"));
+    if (links) CHECK(strstr(log, "2 files, 12 bytes, 1 reused)") != NULL);
+    read_text(original, text, sizeof(text));
+    CHECK(!strcmp(text, "other"));
+    save_path(user_a, "photos/snaps/3.jpg", removed, sizeof(removed));
+    CHECK(!exists(removed));
+
+    /* Hold a leftover link open as if another process blocked crash cleanup. */
+    if (links) {
+        char work[700];
+        save_path(user_a, "photos.aln-work", work, sizeof(work));
+        CHECK(make_dir(work) == 0 && make_dir(photos) == 0);
+        CHECK(CreateHardLinkA(pending, stable, NULL));
+        FILE *held = fopen(pending, "rb");
+        CHECK(held != NULL);
+        CHECK(mount_save("photos", MODE_RDWR, &r) == ERR_INTERNAL);
+        if (held) fclose(held);
+    }
+    CHECK(mount_save("photos", MODE_RDWR, &r) == 0);
+    write_text(pending, "lost");
+    read_text(stable, text, sizeof(text));
+    CHECK(!strcmp(text, "keep"));
+    CHECK(SetFileAttributesA(pending, FILE_ATTRIBUTE_READONLY));
+    CHECK(save_umount(&r.point) == ERR_INTERNAL && no_leftovers_of(user_a, "photos"));
+    read_text(stable, text, sizeof(text));
+    CHECK(!strcmp(text, "keep"));
+
+    /* A guest file occupying the scratch name must survive the ordinary sync fallback. */
+    CHECK(mount_save("photos", MODE_RDWR, &r) == 0);
+    save_path(user_a, "photos.aln-work/snaps/2.jpg.aln-tmp", probe, sizeof(probe));
+    write_text(probe, "guest");
+    CHECK(save_umount(&r.point) == 0 && no_leftovers_of(user_a, "photos"));
+    save_path(user_a, "photos/snaps/2.jpg.aln-tmp", probe, sizeof(probe));
+    read_text(probe, text, sizeof(text));
+    CHECK(!strcmp(text, "guest"));
+    read_text(stable, text, sizeof(text));
+    CHECK(!strcmp(text, "keep"));
+}
+#endif
+
 /* Two threads: one commit stuck in a slow fsync holds the save lock while another save waits for it. The watchdog's
  * report never waits for that lock and shows both; the waiter's lock wait is measured; both finish (no deadlock). */
 static _Thread_local int contention_role;
@@ -1019,6 +1101,9 @@ int main(void) {
     test_commit_failures();
     test_lock_contention();
     runtime_savedata_set_test_hooks(NULL, NULL);
+#ifdef _WIN32
+    test_autosave_attachments();
+#endif
     test_root_guard();
     CHECK(aln_test_temp_remove(&fixture, ALN_SOURCE_DIR));
     printf("savedata tests: %d checks, %d failures\n", checks, failures);

@@ -6,12 +6,13 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.5
+## What's new in v0.2.6
 
-- The opening sequence and the orchard checkpoint after the Squirrel King's camera tutorial run more smoothly on our test PC. The Vulkan renderer spends less CPU time checking unchanged buffers and collecting graphics register updates.
-- The improvements apply automatically. The 60 FPS target, shadows and paper effects keep their existing settings. Shader preparation can still cause brief stalls after launch.
+- Paper shadows in the orchard now stay under the scraps when the camera moves near the white flowers.
+- Windows autosaves can reuse unchanged files after the game finishes writing. Existing saves keep their format and interrupted saves still recover on the next load.
+- Xbox controllers now use **RB** for the touchpad, so you can jump on drums while steering. **View/Back** now acts as **R1**. PlayStation controls are unchanged.
 
-[Windows v0.2.5 release notes](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.2.6 release notes](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -40,13 +41,14 @@ Press **F1** or **L3 + R3** to open the PC options in game. Choose **Gameplay �
 | --- | --- |
 | Aim the Guiding Light | Hold the **right mouse button** and move the mouse whenever the game enables the light. On a pad, hold a trigger and aim with motion controls or the right stick. |
 | Level the camera on a gyro controller | Hold the pad level and tap **D-pad Up** to reset aim and roll. Do this before opening the lens menu, where Up also selects a lens. |
-| Press the touchpad on Xbox | Press **Back** on Xbox 360 or **View** on newer pads. |
-| Swipe on Xbox | Hold **Back/View** and flick the **right stick** in the requested direction. Flick up for wind. Return the stick to center to repeat. |
+| Press the touchpad on Xbox | Press **RB** to bounce on drums or open presents. You can keep moving with the left stick. |
+| Use R1 on Xbox | Press **View** (**Back** on Xbox 360). |
+| Swipe on Xbox | Hold **RB** and flick the **right stick** in the requested direction. Flick up for wind. Return the stick to center to repeat. |
 | Draw on the touchpad with a mouse | Hold the **left mouse button** and drag. Release to lift your finger, or click briefly to tap. |
-| Draw on the touchpad with an Xbox pad | Hold down the **left stick** (L3), then hold **Back/View** and move the **right stick**. Release **Back/View** to lift your finger. Keep L3 held to reposition. |
+| Draw on the touchpad with an Xbox pad | Hold down the **left stick** (L3), then hold **RB** and move the **right stick**. Release **RB** to lift your finger. Keep L3 held to reposition. |
 | Swipe on PlayStation | Use the touch surface directly on a DualShock 4 or DualSense that SDL recognizes. |
 
-To send just a swipe on Xbox, tilt the right stick before pressing **Back/View**. During messenger selection with a mouse, drag the stamp to the envelope and release the right button to place it.
+To send just a swipe on Xbox, tilt the right stick before pressing **RB**. During messenger selection with a mouse, drag the stamp to the envelope and release the right button to place it.
 
 For the Squirrel King's crown, draw a closed outline and lift your finger. Select another colour with **R2/RT** and draw the jewel. Hold **R2/RT** to move the jewel onto the crown, then move the crown into the envelope. Press **R2/RT** to glue it onto the squirrel and **Circle/B** to finish.
 

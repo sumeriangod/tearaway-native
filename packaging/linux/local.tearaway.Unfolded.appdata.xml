@@ -7,7 +7,7 @@
   <summary>Run Tearaway Unfolded from your own PS4 game files</summary>
   <description>
     <p>An experimental PC port of Media Molecule’s Tearaway Unfolded. The original PS4 code runs on the PC with a Vulkan renderer derived from shadPS4.</p>
-    <p>Use your European game files (CUSA00562 1.04). Xbox controllers can simulate touchpad swipes with View or Back and the right stick.</p>
+    <p>Use your European game files (CUSA00562 1.04). Xbox controllers can simulate touchpad swipes with RB and the right stick.</p>
   </description>
   <launchable type="desktop-id">local.tearaway.Unfolded.desktop</launchable>
   <icon type="stock">tearaway</icon>

@@ -255,13 +255,13 @@ static TouchSample read_touch(int32_t handle) {
     return sample;
 }
 
-static void swipe_tests(Virtual v, int32_t handle) {
+static void swipe_tests(Virtual v, int32_t handle, SDL_GamepadButton touch_button) {
     static const int directions[][2]={{0,-1},{1,0},{0,1},{-1,0},{1,-1}};
     right_stick(v,32767,0);
     TouchSample sample=read_touch(handle);
     CHECK(sample.rx==255 && sample.count==0);
     right_stick(v,0,0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     sample=read_touch(handle);
     CHECK(sample.count==1 && sample.x==480 && (sample.buttons & BTN_TOUCHPAD));
     uint8_t previous=sample.id;
@@ -288,26 +288,26 @@ static void swipe_tests(Virtual v, int32_t handle) {
         sample=read_touch(handle);
         CHECK(sample.count==0 && !(sample.buttons & BTN_TOUCHPAD));
     }
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(handle).count==0);
     right_stick(v,32767,0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     CHECK(read_touch(handle).count==1);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     SDL_Delay(110);
     CHECK(read_touch(handle).count==1);
     CHECK(read_touch(handle).count==0);
     CHECK(read_touch(handle).rx==128);
     right_stick(v,0,0);
     CHECK(read_touch(handle).count==0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     sample=read_touch(handle);
     CHECK(sample.count==1 && (sample.buttons & BTN_TOUCHPAD));
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(handle).count==0);
 }
 
-static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2) {
+static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2, SDL_GamepadButton touch_button) {
     mouse_touch_held=true;
     mouse_touch_x=0.25f;
     mouse_touch_y=0.75f;
@@ -333,10 +333,10 @@ static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2) {
     CHECK(read_touch(p1).count==0);
     mouse_touch_held=true;
     CHECK(read_touch(p1).id!=first.id);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     TouchSample click=read_touch(p1);
     CHECK(click.count==1 && click.x==480 && (click.buttons & BTN_TOUCHPAD));
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(p1).count==1);
     overlay_captures=1;
     CHECK(read_touch(p1).count==0);
@@ -346,7 +346,7 @@ static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2) {
 
     press(v,SDL_GAMEPAD_BUTTON_LEFT_STICK,true);
     CHECK((read_touch(p1).buttons & BTN_L3)!=0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     first=read_touch(p1);
     CHECK(first.count==1 && first.x==960 && first.y==471 && !(first.buttons & (BTN_TOUCHPAD|BTN_L3)));
     right_stick(v,32767,0);
@@ -361,24 +361,24 @@ static void touch_draw_tests(Virtual v, int32_t p1, int32_t p2) {
     moved=read_touch(p1);
     CHECK(moved.count==1 && moved.x==turned.x && moved.y==turned.y);
 
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(p1).count==0);
     right_stick(v,-32768,0);
     SDL_Delay(30);
     CHECK(read_touch(p1).count==0);
     right_stick(v,0,0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     moved=read_touch(p1);
     CHECK(moved.count==1 && moved.id!=first.id && moved.x<turned.x && moved.y==turned.y);
     press(v,SDL_GAMEPAD_BUTTON_LEFT_STICK,false);
     moved=read_touch(p1);
     CHECK(moved.count==0 && !(moved.buttons & BTN_TOUCHPAD));
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(p1).count==0);
 
-    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    press(v,touch_button,true);
     CHECK((read_touch(p1).buttons & BTN_TOUCHPAD)!=0);
-    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    press(v,touch_button,false);
     CHECK(read_touch(p1).count==0);
 }
 
@@ -1046,7 +1046,7 @@ static void options_shortcut_tests(Virtual a, int32_t p1, Virtual b, int32_t p2)
     CHECK(buttons(p1,NULL)==(BTN_R1|BTN_UP));
     press_pair(a,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,SDL_GAMEPAD_BUTTON_DPAD_UP,false);
 
-    /* R1 + D-pad Up and View / Back + D-pad Up (Back is the touchpad click on pads without one). */
+    /* R1 + D-pad Up and View / Back + D-pad Up on the non-Xbox test pad. */
     options_shortcut=ALN_OPTIONS_SHORTCUT_R1_DPAD_UP;
     press(a,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true);
     CHECK(buttons(p1,NULL)==BTN_R1);
@@ -1294,8 +1294,8 @@ int main(int argc, char **argv) {
     }
     guiding_mouse_tests(p1,p2);
     options_shortcut_tests(a,p1,b,p2);
-    swipe_tests(a,p1);
-    touch_draw_tests(a,p1,p2);
+    swipe_tests(a,p1,SDL_GAMEPAD_BUTTON_BACK);
+    touch_draw_tests(a,p1,p2,SDL_GAMEPAD_BUTTON_BACK);
     /* A real touch surface and the camera stick remain independent, including during a click. */
     CHECK(SDL_SetJoystickVirtualTouchpad(d.joystick,0,0,true,0.25f,0.75f,1.0f));
     right_stick(d,32767,0);
@@ -1305,6 +1305,9 @@ int main(int argc, char **argv) {
     CHECK(SDL_SetJoystickVirtualTouchpad(d.joystick,0,0,false,0.25f,0.75f,0.0f));
     right_stick(d,0,0);
     press(d,SDL_GAMEPAD_BUTTON_TOUCHPAD,false);
+    press(d,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true);
+    CHECK(buttons(p4,NULL)==BTN_R1);
+    press(d,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,false);
     CHECK(read_touch(p4).count==0);
     noclip_reset_tests(a,p1,b,p2);
     /* Issue #2: left stick diagonals on player 1 and on another pad, each pad's stick its own. */
@@ -1390,6 +1393,26 @@ int main(int argc, char **argv) {
     const Virtual xbox=attach_device("Xbox 360 Controller",0x045e,0x028e,false,false);
     buttons(p1,NULL);
     CHECK(runtime_pad_player_one_xbox());
+    /* Bounce on successive drums while running diagonally. Each RB press is a
+     * touchpad click, with no R1 press and no change to the movement axes. */
+    left_stick(xbox,24000,-24000);
+    const Sticks moving=sticks(p1);
+    CHECK(moving.lx>128 && moving.ly<128);
+    for (int i=0;i<3;++i) {
+        press(xbox,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true);
+        const TouchSample drum=read_touch(p1);
+        CHECK(drum.buttons==BTN_TOUCHPAD && drum.count==1 && same_sticks(sticks(p1),moving));
+        press(xbox,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,false);
+        const TouchSample lift=read_touch(p1);
+        CHECK(!lift.buttons && !lift.count && same_sticks(sticks(p1),moving));
+    }
+    left_stick(xbox,0,0);
+    press(xbox,SDL_GAMEPAD_BUTTON_BACK,true);
+    const TouchSample back=read_touch(p1);
+    CHECK(back.buttons==BTN_R1 && !back.count);
+    press(xbox,SDL_GAMEPAD_BUTTON_BACK,false);
+    swipe_tests(xbox,p1,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    touch_draw_tests(xbox,p1,p2,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
     CHECK(SDL_DetachVirtualJoystick(xbox.id));
     buttons(p1,NULL);
     CHECK(!runtime_pad_player_one_xbox());
