@@ -168,6 +168,24 @@ static void gyro_reset_test(Virtual device, int32_t handle) {
     CHECK(!memcmp(centered.orientation,identity,sizeof(identity)));
     SDL_Delay(32);
     CHECK(read_aim(handle).orientation[1]>0.01f);
+
+    /* Photo mode needs a level horizon even when the game only recenters the light. */
+    const float roll_rate[3]={0.0f,0.0f,1.0f};
+    CHECK(SDL_SendJoystickVirtualSensorData(device.joystick,SDL_SENSOR_GYRO,SDL_GetTicksNS(),roll_rate,3));
+    SDL_UpdateJoysticks();
+    SDL_Delay(32);
+    CHECK(read_aim(handle).orientation[2]>0.01f);
+    press(device,SDL_GAMEPAD_BUTTON_DPAD_UP,true);
+    const AimSample photo=read_aim(handle);
+    CHECK(photo.buttons & BTN_UP);
+    CHECK(!memcmp(photo.orientation,identity,sizeof(identity)));
+    SDL_Delay(32);
+    CHECK(read_aim(handle).orientation[2]>0.01f);
+    press(device,SDL_GAMEPAD_BUTTON_DPAD_UP,false);
+    CHECK(!(buttons(handle,NULL) & BTN_UP));
+    press(device,SDL_GAMEPAD_BUTTON_DPAD_UP,true);
+    CHECK(read_aim(handle).orientation[3]==1.0f);
+    press(device,SDL_GAMEPAD_BUTTON_DPAD_UP,false);
 }
 
 static void guiding_mouse_tests(int32_t p1, int32_t p2) {

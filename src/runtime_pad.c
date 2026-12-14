@@ -104,6 +104,7 @@ typedef struct {
     uint8_t mouse_finger;
     bool mouse_touching;
     float touch_start_x, touch_start_y;
+    bool recenter_down;
     struct { float q[4]; uint64_t us; float yaw, pitch; } motion; /* see sample_motion */
 } PadSlot;
 static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
@@ -332,6 +333,7 @@ static void refresh_gamepads(void) {
         if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true);
         slots[slot].motion.q[0]=slots[slot].motion.q[1]=slots[slot].motion.q[2]=0; slots[slot].motion.q[3]=1;
         slots[slot].motion.us=0;
+        slots[slot].recenter_down=false;
         printf("Runtime: gamepad %d motion: %s\n",slot+1,gyro ? "gyro" : "none, right stick tilts while L2/R2 is held");
         slots[slot].options_shortcut=(AlnShortcutLatch){0};
         aln_noclip_reset_init(&slots[slot].noclip_reset);
@@ -750,13 +752,16 @@ static void sample_mouse_touch(PadSlot *s, PadData *d) {
 /* A gyro (DS4, DualSense, Switch Pro) is integrated since scePadResetOrientation. Pads without one, and the
  * keyboard, tilt a virtual controller with the right stick while L2 or R2 is held: up to 90 degrees a second, within
  * 45 left/right and 35 up/down, the stick then not reaching the game; with both released it is level again.
- * shortcut: no accelerometer correction of the integrated gyro, so it drifts over minutes; the game's reset fixes it. */
+ * The photo view reads the absolute attitude even when the light has its own new center. */
 static void sample_motion(int slot, PadData *d) {
     PadSlot *s=&slots[slot];
     const uint64_t now=d->timestamp;
     float dt=s->motion.us ? (float)(now-s->motion.us)*1e-6f : 0.0f;
     if (dt>0.1f) dt=0.1f;
     s->motion.us=now;
+    const bool up=(d->buttons & BTN_UP)!=0;
+    const bool recenter=up && !s->recenter_down && !s->hold_after_capture;
+    s->recenter_down=up;
     if (slot==0) {
         if (injected.tilted) {
             s->mouse=(MouseTilt){0};
@@ -771,6 +776,12 @@ static void sample_motion(int slot, PadData *d) {
         const float gain=alngpu_gyro_sensitivity();
         for (int i=0;i<3;++i) gyro[i]*=gain;
         float *q=s->motion.q;
+        /* Pass D-pad Up through to the game, and zero roll as well as aim on the press only. */
+        if (recenter) {
+            q[0]=q[1]=q[2]=0.0f;
+            q[3]=1.0f;
+            dt=0.0f;
+        }
         const float h=0.5f*dt, x=q[0], y=q[1], z=q[2], w=q[3]; /* q' = q + q*(gyro,0)*dt/2, body rates */
         q[0]+=h*( w*gyro[0]+y*gyro[2]-z*gyro[1]);
         q[1]+=h*( w*gyro[1]+z*gyro[0]-x*gyro[2]);

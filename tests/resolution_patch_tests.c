@@ -1,6 +1,8 @@
 #include "aln_frame_rate.h"
 #include "aln_resolution.h"
 #include "tearaway_frame_clock.h"
+#include "tearaway_photo.h"
+#include "guest_hook.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -332,6 +334,51 @@ static void tearaway_base_clock(void) {
     free(image);
 }
 
+static void photo_focus(void) {
+    const float bad[] = {0.000223019495f, 6.650699629e-18f, 0.0f, -1.0f,
+                         0.099f, 201.0f, INFINITY, -INFINITY, NAN};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i) {
+        float aperture = 0.15f, distance = bad[i];
+        CHECK(tearaway_photo_fix_focus(&aperture, &distance));
+        CHECK(aperture == 0.0f && distance == 1.0f);
+        CHECK(!tearaway_photo_fix_focus(&aperture, &distance));
+    }
+    const float good[] = {0.1f, 0.5f, 1.0f, 11.25f, 200.0f};
+    for (size_t i = 0; i < sizeof(good) / sizeof(*good); ++i) {
+        float aperture = 0.15f, distance = good[i];
+        CHECK(!tearaway_photo_fix_focus(&aperture, &distance));
+        CHECK(aperture == 0.15f && distance == good[i]);
+    }
+
+    static const struct { uint32_t size, entry, site; } cases[] = {
+        {0xf5c050, 0x636650, 0x561794},
+        {0xf4c050, 0x628450, 0x55298b},
+    };
+    const size_t bytes = guest_hook_stub_size();
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        const uint32_t size = cases[i].size, entry = cases[i].entry;
+        uint8_t *image = calloc(1, size + bytes);
+        CHECK(image != NULL);
+        if (!image) return;
+        uint8_t *stub = image + size, *site = image + cases[i].site;
+        const uint8_t focus[] = {0xc5,0xfa,0x11,0x95,0x1c,0xfa,0xff,0xff};
+        const uint8_t aperture[] = {0xc5,0xfa,0x11,0x8d,0x18,0xfa,0xff,0xff};
+        memcpy(site, focus, sizeof(focus));
+        CHECK(!tearaway_photo_install(image, size, entry, stub, bytes));
+        memcpy(site + 15, aperture, sizeof(aperture));
+        CHECK(!tearaway_photo_install(image, size - 1, entry, stub, bytes));
+        CHECK(!tearaway_photo_install(image, size, entry + 1, stub, bytes));
+        CHECK(!tearaway_photo_install(image, size, entry, stub, bytes - 1));
+        site[3] ^= 1;
+        CHECK(!tearaway_photo_install(image, size, entry, stub, bytes));
+        site[3] ^= 1;
+        CHECK(!memcmp(site, focus, sizeof(focus)) && !stub[0]);
+        CHECK(tearaway_photo_install(image, size, entry, stub, bytes));
+        CHECK(site[0] == 0xe9 && stub[0] != 0 && !memcmp(site + 15, aperture, sizeof(aperture)));
+        free(image);
+    }
+}
+
 int main(void) {
     render_target();
     resolution_patch();
@@ -341,6 +388,7 @@ int main(void) {
     gameplay_frame_rate();
     tearaway_clock();
     tearaway_base_clock();
+    photo_focus();
     if (!failures) puts("resolution and frame rate patch tests passed");
     return failures ? 1 : 0;
 }

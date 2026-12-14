@@ -1024,14 +1024,19 @@ void EmitContext::DefineImagesAndSamplers() {
 
         const u32 num_bindings = image_desc.NumBindings(info);
         Id pointee_type = image_type;
-        if (mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
+        if (image_desc.layer_slot) {
+            AddCapability(spv::Capability::SampledImageArrayDynamicIndexing);
+        }
+        if (image_desc.layer_slot || mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
             pointee_type = TypeArray(pointee_type, ConstU32(num_bindings));
         }
 
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, pointee_type)};
         const Id id{AddGlobalVariable(pointer_type, spv::StorageClass::UniformConstant)};
         Decorate(id, spv::Decoration::Binding, binding.unified);
-        binding.unified += num_bindings;
+        // The entire material array occupies the original image's binding. Subsequent
+        // stages can then reuse their existing shader recipes and starting offsets.
+        binding.unified += image_desc.layer_slot ? 1u : num_bindings;
         Decorate(id, spv::Decoration::DescriptorSet, 0U);
         Name(id, fmt::format("{}_{}{}", hw_stage, "img", images.size()));
         images.push_back({

@@ -31,10 +31,26 @@
 #include "aln_dual_code.h"
 #endif
 
+void Shader::MaterialLayers::Snapshot(std::vector<u32>& flat) const {
+    if (count >= flat.size() || size_t(pointer) + 1 >= flat.size()) {
+        return;
+    }
+    const u32 rows = std::min(flat[count], Limit);
+    const u64 address = flat[pointer] | (u64(flat[pointer + 1] & 0xffff) << 32);
+    if (!address || rows <= 1) {
+        return;
+    }
+    const size_t start = flat.size();
+    const size_t words = (rows - 1) * Stride;
+    flat.resize(start + words);
+    std::memcpy(flat.data() + start, reinterpret_cast<const u32*>(address) + Stride,
+                words * sizeof(u32));
+}
+
 // Adapted from dark-knight75/tearaway-unfolded-pc. A bad guest table belongs to
 // this draw, never to the shared code used by later draws or saved to disk.
-bool Shader::WalkSrt(PFN_SrtWalker walker, const u32* user_data, size_t words, u32* flat,
-                     u64 shader_hash) {
+bool Shader::WalkSrt(PFN_SrtWalker walker, const u32* user_data, size_t words,
+                     std::vector<u32>& flat, u64 shader_hash, const MaterialLayers& layers) {
     using Clock = std::chrono::steady_clock;
     thread_local std::unordered_set<u64> failed;
     thread_local Clock::time_point expires;
@@ -68,7 +84,10 @@ bool Shader::WalkSrt(PFN_SrtWalker walker, const u32* user_data, size_t words, u
         return false;
     }
     runtime_fault_recover = &recover;
-    walker(user_data, flat);
+    walker(user_data, flat.data());
+    if (layers.pointer) {
+        layers.Snapshot(flat);
+    }
     runtime_fault_recover = outer;
     return true;
 }
@@ -792,6 +811,22 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
 
     for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
         VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
+        // The surface shader reads a count at s[6:7] + 278 dwords, and a pointer to
+        // records at +288. Require the complete record before following the pointer.
+        if (info.sw_stage == SwStage::Fragment && static_cast<u32>(sgpr_base) == 6) {
+            const auto* uses = pass_info.GetUsesAsPointer(root);
+            const auto count = uses->find(IR::Value{278u});
+            const auto base = uses->find(IR::Value{288u});
+            const auto high = uses->find(IR::Value{289u});
+            if (count != uses->end() && base != uses->end() && high != uses->end()) {
+                const auto* row = pass_info.GetUsesAsPointer(base->second);
+                const u16 pointer = GetFlatbufOffset(base->second);
+                if (row && row->size() == MaterialLayers::Stride && pointer &&
+                    GetFlatbufOffset(high->second) == pointer + 1 && GetFlatbufOffset(count->second)) {
+                    info.material_layers = {GetFlatbufOffset(count->second), pointer};
+                }
+            }
+        }
     }
 
     c.ret();

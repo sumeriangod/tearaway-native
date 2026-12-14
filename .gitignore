@@ -1,7 +1,9 @@
 # User-supplied game data and everything derived from it (extracted/ and prepared/ live inside game/)
 /game/
+/PKG/
 /DLC/
 /user/
+/saves/
 /cache/
 /logs/
 

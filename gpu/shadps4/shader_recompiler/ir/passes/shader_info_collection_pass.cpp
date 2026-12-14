@@ -8,6 +8,37 @@
 
 namespace Shader::Optimization {
 
+// On a first access to an unmapped DMA page the shader would read zero until the
+// GPU reports the fault. Remember direct table bases so we can map them before
+// drawing. Leave addresses calculated by the shader to the regular fault path.
+static void TrackDynamicTable(Info& info, const IR::Inst& read) {
+    const auto* base = read.Arg(0).TryInst();
+    if (!base || base->GetOpcode() != IR::Opcode::CompositeConstructU32x2) {
+        return;
+    }
+    const auto* lo = base->Arg(0).TryInst();
+    const auto* hi = base->Arg(1).TryInst();
+    if (!lo || !hi || lo->GetOpcode() != hi->GetOpcode()) {
+        return;
+    }
+    u32 index;
+    if (lo->GetOpcode() == IR::Opcode::GetUserData) {
+        index = u32(lo->Arg(0).ScalarReg());
+        if (u32(hi->Arg(0).ScalarReg()) != index + 1) {
+            return;
+        }
+    } else if (lo->GetOpcode() == IR::Opcode::ReadConst && lo->Flags<u16>() &&
+               hi->Flags<u16>() == lo->Flags<u16>() + 1) {
+        index = lo->Flags<u16>();
+    } else {
+        return;
+    }
+    auto& tables = info.dynamic_tables;
+    if (tables.size() < tables.capacity() && std::ranges::find(tables, index) == tables.end()) {
+        tables.push_back(u16(index));
+    }
+}
+
 void Visit(Info& info, const IR::Inst& inst) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::GetAttribute:
@@ -155,6 +186,7 @@ void Visit(Info& info, const IR::Inst& inst) {
             info.readconst_types |= Info::ReadConstType::Immediate;
             info.readconst_types |= Info::ReadConstType::Dynamic;
             info.uses_dma = true;
+            TrackDynamicTable(info, inst);
         }
         break;
     case IR::Opcode::PackUfloat10_11_11:

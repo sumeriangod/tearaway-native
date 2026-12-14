@@ -660,6 +660,7 @@ bool Instance::CreateDevice() {
                 .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
                 .shaderStorageImageWriteWithoutFormat =
                     features.shaderStorageImageWriteWithoutFormat,
+                .shaderSampledImageArrayDynamicIndexing = features.shaderSampledImageArrayDynamicIndexing,
                 .shaderClipDistance = features.shaderClipDistance,
                 .shaderFloat64 = features.shaderFloat64,
                 .shaderInt64 = features.shaderInt64,

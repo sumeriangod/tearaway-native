@@ -44,6 +44,9 @@ struct InfoPersistent {
     ImageResourceList images;
     SamplerResourceList samplers;
     FMaskResourceList fmasks;
+    MaterialLayers material_layers{};
+    // Pairs of adjacent flattened dwords used as bases of indexed constant reads.
+    boost::container::static_vector<u16, 12> dynamic_tables;
     ResourceGuards resource_guards{}; // tw: PR #5218, see resource.h
 
     struct UserDataMask {
@@ -264,7 +267,7 @@ struct Info : InfoPersistent {
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (srt_info.walker_func && !WalkSrt(srt_info.walker_func, user_data.data(),
-                                             user_data.size(), flattened_ud_buf.data(), pgm_hash)) {
+                                             user_data.size(), flattened_ud_buf, pgm_hash, material_layers)) {
             flattened_ud_buf.clear();
             return false;
         }

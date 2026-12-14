@@ -9,6 +9,7 @@
 #include <span>
 #include <type_traits>
 #include "common/types.h"
+#include "shader_recompiler/ir/passes/srt.h"
 #include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
 
@@ -239,8 +240,21 @@ struct ImageResource {
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
     u8 guard{NO_GUARD};
+    u8 layer_slot{}; // 1 = surface, 2 = integer tile index, 3 = tile array
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
+        if (layer_slot) {
+            // The first layer may have no tiles, even when later layers use them.
+            // Specialize the array by its declared type, never by that first record.
+            auto image = AmdGpu::Image::Null(false);
+            if (layer_slot == 2) {
+                image.data_format = u64(AmdGpu::DataFormat::Format16);
+                image.num_format = u64(AmdGpu::NumberFormat::Uint);
+            } else if (layer_slot == 3) {
+                image.type = u64(AmdGpu::ImageType::Color2DArray);
+            }
+            return image;
+        }
         AmdGpu::Image image{};
         if (IsGuardDead(guard, info.DeadResourceGuards()) || !Fetch(info.FlatUserData().data(), &image)) {
             return AmdGpu::Image::Null(is_depth);
@@ -280,6 +294,9 @@ struct ImageResource {
     }
 
     u32 NumBindings(const auto& info) const {
+        if (layer_slot) {
+            return MaterialLayers::Limit;
+        }
         const AmdGpu::Image tsharp = GetSharp(info);
         return (mip_fallback_mode == MipStorageFallbackMode::DynamicIndex)
                    ? (tsharp.last_level - tsharp.base_level + 1)

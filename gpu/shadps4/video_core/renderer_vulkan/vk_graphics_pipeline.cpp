@@ -709,7 +709,7 @@ PipelineCachePolicy::Digest128 GraphicsPipeline::BuildDescSetLayout(bool preload
                 .descriptorCount = num_bindings,
                 .stageFlags = stage_bit,
             });
-            binding += num_bindings;
+            binding += image.layer_slot ? 1u : num_bindings;
         }
         for (const auto& sampler : stage->samplers) {
             bindings.push_back({
@@ -720,7 +720,11 @@ PipelineCachePolicy::Digest128 GraphicsPipeline::BuildDescSetLayout(bool preload
             });
         }
     }
-    uses_push_descriptors = binding < instance.MaxPushDescriptors();
+    u32 descriptor_count = 0;
+    for (const auto& entry : bindings) {
+        descriptor_count += entry.descriptorCount;
+    }
+    uses_push_descriptors = descriptor_count < instance.MaxPushDescriptors();
     const auto flags = uses_push_descriptors
                            ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
                            : vk::DescriptorSetLayoutCreateFlagBits{};

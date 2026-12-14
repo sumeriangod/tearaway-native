@@ -118,6 +118,7 @@ public:
     u32 Add(const ImageResource& desc) {
         const u32 index{Add(image_resources, desc, [&desc](const auto& existing) {
             return desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
+                   desc.layer_slot == existing.layer_slot &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
                    desc.post_op == existing.post_op;
@@ -187,6 +188,49 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
     inst.SetArg(0, ir.Imm32(buffer_binding));
 }
 
+struct LayerImage {
+    u8 slot{};
+    IR::Value index{};
+};
+
+// Match the descriptor word at (loop_index * 136 >> 2) + 10, 18 or 26.
+// The loop counter is uniform across a draw. Carry it as an IR operand through
+// phi lowering rather than resolving every iteration to the first texture.
+LayerImage FindLayerImage(const ResourceDiscovery& resource, const Info& info) {
+    using Op = IR::Opcode;
+    const auto* read = resource.sharps[0].dwords[0].TryInst();
+    if (!info.material_layers.pointer || !read || read->GetOpcode() != Op::ReadConst) {
+        return {};
+    }
+    const auto* base = read->Arg(0).TryInst();
+    const auto* add = read->Arg(1).TryInst();
+    if (!base || base->GetOpcode() != Op::CompositeConstructU32x2 ||
+        !add || add->GetOpcode() != Op::IAdd32) {
+        return {};
+    }
+    const u32 constant = add->Arg(0).IsImmediate() ? 0u : 1u;
+    if (!add->Arg(constant).IsImmediate()) {
+        return {};
+    }
+    const auto* pointer = base->Arg(0).TryInst();
+    const auto* shift = add->Arg(1 - constant).TryInst();
+    if (!pointer || pointer->GetOpcode() != Op::ReadConst ||
+        pointer->Flags<u16>() != info.material_layers.pointer ||
+        !shift || shift->GetOpcode() != Op::ShiftRightLogical32 || shift->Arg(1) != IR::Value{2u}) {
+        return {};
+    }
+    const auto* mul = shift->Arg(0).TryInst();
+    if (!mul || mul->GetOpcode() != Op::IMul32 || mul->Arg(1) != IR::Value{MaterialLayers::Stride * 4} ||
+        !mul->Arg(0).TryInst() || mul->Arg(0).Inst()->GetOpcode() != Op::Phi) {
+        return {};
+    }
+    const u32 offset = add->Arg(constant).U32() - MaterialLayers::FirstImage;
+    if (offset >= MaterialLayers::Images * 8 || offset % 8) {
+        return {};
+    }
+    return {u8(1 + offset / 8), mul->Arg(0)};
+}
+
 void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors& descriptors,
                      const Profile& profile) {
     IR::Inst& inst = *resource.user;
@@ -220,6 +264,10 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         .guard = resource.guards[0],
     };
 
+    if (profile.supports_material_layers &&
+        (opcode == IR::Opcode::ImageSampleRaw || opcode == IR::Opcode::ImageRead)) {
+        image_res.layer_slot = FindLayerImage(resource, info).slot;
+    }
     auto image = image_res.GetSharp(info);
     ASSERT(image.GetType() != AmdGpu::ImageType::Invalid);
 
@@ -521,7 +569,7 @@ IR::Value FixCubeCoords(IR::IREmitter& ir, const AmdGpu::Image& image, const IR:
 }
 
 void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image_res,
-                          const AmdGpu::Image& image) {
+                          const AmdGpu::Image& image, const IR::Value& layer) {
     const auto handle = inst.Arg(0);
     const auto& sampler_res = info.samplers[(handle.U32() >> 16) & 0xFFFF];
     const auto sampler = sampler_res.GetSharp(info);
@@ -713,9 +761,9 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
             return ir.ImageSampleDrefImplicitLod(handle, coords, dref, bias, offset, inst_info);
         }
         if (explicit_lod) {
-            return ir.ImageSampleExplicitLod(handle, coords, lod, offset, inst_info);
+            return ir.ImageSampleExplicitLod(handle, coords, lod, offset, inst_info, layer);
         }
-        return ir.ImageSampleImplicitLod(handle, coords, bias, offset, inst_info);
+        return ir.ImageSampleImplicitLod(handle, coords, bias, offset, inst_info, layer);
     }();
 
     auto converted = ApplyReadNumberConversionVec4(ir, texel, image.GetNumberConversion());
@@ -725,7 +773,8 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
     inst.ReplaceUsesWith(converted);
 }
 
-void PatchImageArgs(IR::Inst& inst, Info& info) {
+void PatchImageArgs(const ResourceDiscovery& resource, Info& info) {
+    IR::Inst& inst = *resource.user;
     // Nothing to patch for dimension query.
     if (inst.GetOpcode() == IR::Opcode::ImageQueryDimensions) {
         return;
@@ -735,10 +784,11 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
     const auto binding_index = image_handle.U32() & 0xFFFF;
     const auto& image_res = info.images[binding_index];
     auto image = image_res.GetSharp(info);
+    const IR::Value layer = image_res.layer_slot ? FindLayerImage(resource, info).index : IR::Value{};
 
     // Sample instructions must be handled separately using address register data.
     if (inst.GetOpcode() == IR::Opcode::ImageSampleRaw) {
-        return PatchImageSampleArgs(inst, info, image_res, image);
+        return PatchImageSampleArgs(inst, info, image_res, image, layer);
     }
 
     IR::IREmitter ir{*inst.GetParent(), IR::Block::InstructionList::s_iterator_to(inst)};
@@ -795,7 +845,7 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
 
     const auto is_storage = image_res.is_written;
     if (inst.GetOpcode() == IR::Opcode::ImageRead) {
-        auto texel = ir.ImageRead(image_handle, coords, lod, ms, inst_info);
+        auto texel = ir.ImageRead(image_handle, coords, lod, ms, inst_info, layer);
         if (is_storage) {
             // Storage image requires shader swizzle.
             texel = ApplySwizzle(ir, texel, image.DstSelect());
@@ -841,7 +891,7 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
         if (IsBufferInstruction(inst)) {
             PatchBufferArgs(inst, info);
         } else if (IsImageInstruction(inst)) {
-            PatchImageArgs(inst, info);
+            PatchImageArgs(usage, info);
         } else if (IsDataRingInstruction(inst)) {
             PatchGlobalDataShareAccess(inst, info, descriptors, profile);
         }

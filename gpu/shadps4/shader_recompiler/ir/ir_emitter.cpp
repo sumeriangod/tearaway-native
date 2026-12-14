@@ -2120,13 +2120,13 @@ Value IREmitter::ImageSampleRaw(const Value& image_handle, const Value& sampler_
 }
 
 Value IREmitter::ImageSampleImplicitLod(const Value& handle, const Value& coords, const F32& bias,
-                                        const Value& offset, TextureInstInfo info) {
-    return Inst(Opcode::ImageSampleImplicitLod, Flags{info}, handle, coords, bias, offset);
+                                        const Value& offset, TextureInstInfo info, const Value& layer) {
+    return Inst(Opcode::ImageSampleImplicitLod, Flags{info}, handle, coords, bias, offset, layer);
 }
 
 Value IREmitter::ImageSampleExplicitLod(const Value& handle, const Value& coords, const F32& lod,
-                                        const Value& offset, TextureInstInfo info) {
-    return Inst(Opcode::ImageSampleExplicitLod, Flags{info}, handle, coords, lod, offset);
+                                        const Value& offset, TextureInstInfo info, const Value& layer) {
+    return Inst(Opcode::ImageSampleExplicitLod, Flags{info}, handle, coords, lod, offset, layer);
 }
 
 Value IREmitter::ImageSampleDrefImplicitLod(const Value& handle, const Value& coords,
@@ -2169,8 +2169,8 @@ Value IREmitter::ImageGradient(const Value& handle, const Value& coords,
 }
 
 Value IREmitter::ImageRead(const Value& handle, const Value& coords, const U32& lod,
-                           const U32& multisampling, TextureInstInfo info) {
-    return Inst(Opcode::ImageRead, Flags{info}, handle, coords, lod, multisampling);
+                           const U32& multisampling, TextureInstInfo info, const Value& layer) {
+    return Inst(Opcode::ImageRead, Flags{info}, handle, coords, lod, multisampling, layer);
 }
 
 void IREmitter::ImageWrite(const Value& handle, const Value& coords, const U32& lod,

@@ -6,17 +6,14 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.3
+## What's new in v0.2.4
 
-- **EU and USA 1.00.** Install the base game from a complete PKG or extracted folder. Both profiles now offer the same resolution, aspect ratio, upscaling, and experimental frame rate options as 1.04.
-- **Shader preparation and Xbox prompts on 1.00.** The first launch prepares 228 known shader variants and 219 Vulkan pipelines. Controller symbols follow the connected pad with the Auto setting.
-- **Fewer first-visit stalls on 1.04.** The first launch now prepares 476 shader variants and 702 Vulkan pipelines, including more effects around the campfire in the Monoliths. Allow extra time for the first launch after updating.
-- **Costume packs on 1.00.** The Pop-Up Pack and The Torn-Away Pack are supported. Tearaways for the Holidays requires 1.04.
-- **Touchpad drawing.** Draw with the mouse or an Xbox controller during activities such as making the Squirrel King's crown.
-- **Motion and drawing controls.** Adjust gyro and virtual touchpad sensitivity independently in the launcher or in game.
-- **Autosaves.** The game can recover an interrupted save. The runtime preserves profile timestamps so the game can select the latest checkpoint when you restart.
+- The Squirrel King's first photo can now finish even if the game supplies an invalid focus distance. In that case the camera takes a sharp picture without depth of field.
+- Press **D-pad Up** to level a gyro controller, including roll. See [Controls](#controls) for the crown and camera.
+- Fixed flickering shadows and lighting on the approach to the pier in the Monoliths.
+- On EU and USA 1.04, startup prepares 680 shader variants and 1,243 pipelines gathered across 18 chapters. The 1.00 catalog now includes 289 variants and 395 pipelines, including effects from the camera. Allow extra time for the first launch after updating.
 
-[Windows v0.2.3 release notes](docs/releases/v0.2.3.md) · [Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
+[Windows v0.2.4 release notes](docs/releases/v0.2.4.md) · [Windows v0.2.3 release notes](docs/releases/v0.2.3.md) · [Windows v0.2.2 release notes](docs/releases/v0.2.2.md) · [Windows v0.2.1 release notes](docs/releases/v0.2.1.md) · [Windows v0.2.0 release notes](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -44,6 +41,7 @@ Press **F1** or **L3 + R3** to open the PC options in game. Choose **Gameplay �
 | Action | Control |
 | --- | --- |
 | Aim the Guiding Light | Hold the **right mouse button** and move the mouse whenever the game enables the light. On a pad, hold a trigger and aim with motion controls or the right stick. |
+| Level the camera on a gyro controller | Hold the pad level and tap **D-pad Up** to reset aim and roll. Do this before opening the lens menu, where Up also selects a lens. |
 | Press the touchpad on Xbox | Press **Back** on Xbox 360 or **View** on newer pads. |
 | Swipe on Xbox | Hold **Back/View** and flick the **right stick** in the requested direction. Flick up for wind. Return the stick to center to repeat. |
 | Draw on the touchpad with a mouse | Hold the **left mouse button** and drag. Release to lift your finger, or click briefly to tap. |
@@ -51,6 +49,8 @@ Press **F1** or **L3 + R3** to open the PC options in game. Choose **Gameplay �
 | Swipe on PlayStation | Use the touch surface directly on a DualShock 4 or DualSense that SDL recognizes. |
 
 To send just a swipe on Xbox, tilt the right stick before pressing **Back/View**. During messenger selection with a mouse, drag the stamp to the envelope and release the right button to place it.
+
+For the Squirrel King's crown, draw a closed outline and lift your finger. Select another colour with **R2/RT** and draw the jewel. Hold **R2/RT** to move the jewel onto the crown, then move the crown into the envelope. Press **R2/RT** to glue it onto the squirrel and **Circle/B** to finish.
 
 Under **Controls → Controller prompts**, choose **Auto**, **Xbox**, or **PlayStation**. The setting applies on the next launch. **Auto** follows the controller assigned to player one, including during play. If Steam Input presents your PlayStation pad as Xbox, choose **PlayStation** to see the original symbols.
 
@@ -108,7 +108,7 @@ Checkpoint resume was verified in both regions. Early tutorial autosaves can sti
 
 ## How it works
 
-The launcher prepares a boot image from the installed game files. On the first run and whenever the shader catalog changes, the renderer prepares missing catalog entries for the active GPU from your installed copy's shaders. The 1.00 and 1.04 catalogs cover the opening scenes and effects used in the Monoliths. The renderer reuses compatible cache entries and compiles other variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
+The launcher prepares a boot image from the installed game files. On the first run and whenever the shader catalog changes, the renderer prepares missing catalog entries for the active GPU from your installed copy's shaders. The EU and USA 1.04 catalog includes effects from all 18 chapters, the theatre, the crown editor and the camera. On 1.00 it covers the opening scenes and effects used in the Monoliths. The renderer reuses compatible cache entries and compiles other variants as you play. [Paper scraps and flowers](docs/FOGLIETTI_E_FIORI.md)
 
 ## Building
 

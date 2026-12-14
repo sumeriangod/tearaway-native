@@ -348,7 +348,8 @@ void Record(const Shader::Info& info, const Shader::RuntimeInfo& runtime,
     writer.Write(recorded);
     writer.Write(bindings);
     writer.Write(info.UserData());
-    writer.Write(info.FlatUserData());
+    // Per-draw layer descriptors follow the canonical walker output only at run time.
+    writer.Write(info.FlatUserData().first(info.srt_info.flattened_bufsize_dw));
     writer.Write(image_mappings);
 
     Shader::Gcn::FetchShaderSnapshot fetch;

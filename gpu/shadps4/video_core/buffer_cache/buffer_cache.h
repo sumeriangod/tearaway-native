@@ -151,6 +151,9 @@ public:
     /// Synchronizes all buffers needed for DMA.
     void SynchronizeDmaBuffers();
 
+    /// Make the start of an indexed constant table visible to the next DMA sync.
+    void PrefetchDmaTable(VAddr address);
+
     /// Commits pending sparse buffer memory binds. Must be called before every scheduler submit.
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
 

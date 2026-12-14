@@ -1068,6 +1068,35 @@ void PS4_SYSV_ABI ReadTable(const u32* data, u32* flat) {
     flat[0] = data[0];
 }
 
+void MaterialLayerSnapshotsFollowEachDraw() {
+    using Layers = Shader::MaterialLayers;
+    constexpr Layers table{1, 2};
+    constexpr size_t prefix = 16;
+    std::array<u32, Layers::Stride * Layers::Limit> records{};
+    const auto address = reinterpret_cast<uintptr_t>(records.data());
+    std::vector<u32> flat(prefix);
+    flat[2] = u32(address);
+    flat[3] = u32(address >> 32) | 0xabcd0000u;
+    for (u32 count : {0u, 1u, 3u, 9u, Layers::Limit, 0xffffffffu}) {
+        flat.resize(prefix);
+        flat[1] = count;
+        const u32 rows = std::min(count, Layers::Limit);
+        for (u32 i = 0; i < rows; ++i) {
+            records[i * Layers::Stride + Layers::FirstImage] = count + i;
+        }
+        table.Snapshot(flat);
+        records.fill(0);
+        CHECK(flat.size() == prefix + (rows ? rows - 1 : 0) * Layers::Stride);
+        for (u32 i = 1; i < rows; ++i) {
+            CHECK(flat[prefix + (i - 1) * Layers::Stride + Layers::FirstImage] == count + i);
+        }
+    }
+    flat.assign(prefix, 0);
+    flat[1] = 9;
+    table.Snapshot(flat);
+    CHECK(flat.size() == prefix);
+}
+
 void RestoredSrtWalkersAreFaultHandled() {
     // mov eax,[rdi]; mov [rsi],eax; ret
     const u8 code[] = {0x8B, 0x07, 0x89, 0x06, 0xC3};
@@ -1077,20 +1106,21 @@ void RestoredSrtWalkersAreFaultHandled() {
     CHECK(VirtualQuery(reinterpret_cast<const void*>(restored), &memory, sizeof(memory)) &&
           memory.Protect == PAGE_EXECUTE_READ);
 #endif
-    u32 value = 0, out = 0;
+    u32 value = 0;
+    std::vector<u32> out(1);
     sigjmp_buf outer;
     runtime_fault_recover = &outer;
-    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
+    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, out, 1));
     CHECK(runtime_fault_recover == &outer);
-    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
+    CHECK(!Shader::WalkSrt(ReadTable, &value, 1, out, 1));
     CHECK(srt_reads == 1);
-    CHECK(Shader::WalkSrt(restored, &value, 1, &out, 2));
+    CHECK(Shader::WalkSrt(restored, &value, 1, out, 2));
     value = 42;
-    CHECK(Shader::WalkSrt(ReadTable, &value, 1, &out, 1));
-    CHECK(srt_reads == 2 && out == 42);
+    CHECK(Shader::WalkSrt(ReadTable, &value, 1, out, 1));
+    CHECK(srt_reads == 2 && out[0] == 42);
     value = 7;
-    CHECK(Shader::WalkSrt(restored, &value, 1, &out, 2));
-    CHECK(out == 7 && runtime_fault_recover == &outer);
+    CHECK(Shader::WalkSrt(restored, &value, 1, out, 2));
+    CHECK(out[0] == 7 && runtime_fault_recover == &outer);
     CHECK(Shader::RegisterWalkerCode(code, sizeof(code)) == restored);
     runtime_fault_recover = nullptr;
 }
@@ -1603,6 +1633,7 @@ int main() {
     PressureMarkAccountsForFixedUsage();
     FixedUsageNoLongerChurnsTheWorkingSet();
     RaisedMarkKeepsTheBudgetUnderStreaming();
+    MaterialLayerSnapshotsFollowEachDraw();
     RestoredSrtWalkersAreFaultHandled();
     GcLimitsFollowTheLiveBudget();
     LiveBudgetBelowCriticalKeepsUsageUnderIt();

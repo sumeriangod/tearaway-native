@@ -847,12 +847,13 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
             if (!srt.walker_func || snapshot.flat_size == 0 || snapshot.user_data_size == 0) {
                 continue;
             }
-            std::vector<u32> flat(snapshot.flat_size);
+            std::vector<u32> flat(srt.flattened_bufsize_dw);
             std::memcpy(flat.data(), snapshot.user_data,
-                        std::min(snapshot.user_data_size, snapshot.flat_size) * sizeof(u32));
+                        std::min(snapshot.user_data_size, srt.flattened_bufsize_dw) * sizeof(u32));
             // Pointers in the tables may be stale by now: a fault only skips the check.
             if (!Shader::WalkSrt(srt.walker_func, snapshot.user_data, snapshot.user_data_size,
-                                 flat.data(), snapshot.info->pgm_hash)) {
+                                 flat, snapshot.info->pgm_hash, snapshot.info->material_layers) ||
+                flat.size() != snapshot.flat_size) {
                 continue;
             }
             if (std::memcmp(flat.data(), snapshot.flat, snapshot.flat_size * sizeof(u32)) != 0) {
@@ -1919,9 +1920,9 @@ bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
         if (!stage) {
             continue;
         }
-        // Mip arrays make the descriptor layout depend on the T#s.
+        // The helper checks one descriptor per image, not a mip or layer array.
         for (const auto& image : stage->images) {
-            if (image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+            if (image.layer_slot || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
                 return false;
             }
         }
@@ -2555,6 +2556,14 @@ bool Rasterizer::IsComputeImageClear(const Pipeline* pipeline) {
 void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* prepared,
                              Shader::Backend::Bindings& binding,
                              Shader::PushData& push_data, u32& write_index) {
+    if (!stage.dynamic_tables.empty()) {
+        const auto flat = stage.FlatUserData();
+        for (const u16 slot : stage.dynamic_tables) {
+            if (slot + 1u < flat.size()) {
+                buffer_cache.PrefetchDmaTable(u64(flat[slot]) | (u64(flat[slot + 1]) << 32));
+            }
+        }
+    }
     const u64 alignment = instance.StorageMinAlignment();
     for (u32 buffer_index = 0; buffer_index < stage.buffers.size(); ++buffer_index) {
         const auto& desc = stage.buffers[buffer_index];
@@ -2751,6 +2760,38 @@ void NoteNullTexture(const Shader::Info& stage, u32 slot, const Shader::ImageRes
 }
 } // namespace
 
+static AmdGpu::Image LayerTexture(const Shader::Info& stage, const Shader::ImageResource& image,
+                                  u32 index) {
+    const auto flat = stage.FlatUserData();
+    const auto table = stage.material_layers;
+    if (!table.count || table.count >= flat.size() || index >= flat[table.count]) {
+        return {};
+    }
+    // The walker already copied the first record. Later records were appended
+    // while the same guest table was protected by WalkSrt.
+    const u32 offset = Shader::MaterialLayers::FirstImage + (image.layer_slot - 1) * 8;
+    const size_t start = index == 0 ? image.sharp_fetch.offsets[0]
+                                    : stage.srt_info.flattened_bufsize_dw +
+                                          (index - 1) * Shader::MaterialLayers::Stride + offset;
+    if (start + 8 > flat.size()) {
+        return {};
+    }
+    // The guest skips the indirection and tile atlas when the horizontal tile scale
+    // is zero. Those descriptor words can contain unrelated data in untiled records.
+    if (image.layer_slot > 1 && (start < offset || !(flat[start - offset + 8] & 0x7fffffffu))) {
+        return {};
+    }
+    AmdGpu::Image sharp{};
+    std::memcpy(&sharp, flat.data() + start, sizeof(sharp));
+    if (!sharp.Valid() || !sharp.base_address || !Shader::IsPlausibleImageSharp(sharp) ||
+        sharp.GetViewType(image.is_array) != image.GetSharp(stage).GetViewType(image.is_array) ||
+        AmdGpu::IsInteger(sharp.GetNumberFmt()) != (image.layer_slot == 2) ||
+        (Shader::image_sharp_validator && !Shader::image_sharp_validator(sharp, false))) {
+        return {};
+    }
+    return sharp;
+}
+
 void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* prepared,
                               Shader::Backend::Bindings& binding, u32& write_index,
                               bool& barrier, bool on_helper) {
@@ -2790,9 +2831,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
     const bool sample_proxies = !AlnToggle::Disabled(AlnToggle::SampleSceneProxies) &&
                                 !on_helper && scene_targets->Reduced();
 
-    for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
+    static const VideoCore::TextureCache::ImageDesc empty_image{};
+    const auto bind_image = [&](u32 image_index, u32 layer) {
         const auto& image_desc = stage.images[image_index];
-        const auto tsharp = prepared         ? prepared->image_sharps[image_index]
+        const auto tsharp = image_desc.layer_slot ? LayerTexture(stage, image_desc, layer)
+                            : prepared ? prepared->image_sharps[image_index]
                             : has_local_sharps ? local_sharps[image_index]
                                                : image_desc.GetSharp(stage);
         // A hash lookup per texture per draw, for a diagnostic only.
@@ -2804,12 +2847,13 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
-            NoteNullTexture(stage, image_index, image_desc);
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+            if (!image_desc.layer_slot) {
+                NoteNullTexture(stage, image_index, image_desc);
+            }
+            image_bindings.emplace_back(VideoCore::ImageId{}, &empty_image);
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
-            image_descriptor_array_sizes.push_back(1);
-            continue;
+            return 1u;
         }
 
         if (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
@@ -2819,12 +2863,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                         "data_format={}, num_format={}",
                         tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt));
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+            image_bindings.emplace_back(VideoCore::ImageId{}, &empty_image);
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
-            image_descriptor_array_sizes.push_back(1);
             set_ok = false;
-            continue;
+            return 1u;
         }
 
         const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
@@ -2838,7 +2881,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                                      mip_fallback_mode == Shader::MipStorageFallbackMode::None;
 
         auto& desc_entry =
-            prepared         ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
+            image_desc.layer_slot ? CachedImageDescEntry(tsharp, image_desc)
+            : prepared       ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
             : has_local_sharps ? CachedImageDescEntry(tsharp, image_desc, local_hashes[image_index])
                                : CachedImageDescEntry(tsharp, image_desc);
         for (auto i = 0; i < num_bindings; i++) {
@@ -2904,7 +2948,24 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             image->binding.is_bound = 1u;
         }
 
-        image_descriptor_array_sizes.push_back(num_bindings);
+        return num_bindings;
+    };
+    const auto flat = stage.FlatUserData();
+    const bool has_layers = stage.material_layers.count && stage.material_layers.count < flat.size() &&
+                            flat[stage.material_layers.count] != 0;
+    for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
+        if (stage.images[image_index].layer_slot && !has_layers) {
+            // Most draws have no projected layers. Reuse one null array rather
+            // than walking 48 empty descriptors and adding them to the image cache.
+            image_descriptor_array_sizes.push_back(0);
+        } else if (stage.images[image_index].layer_slot) {
+            for (u32 layer = 0; layer < Shader::MaterialLayers::Limit; ++layer) {
+                bind_image(image_index, layer);
+            }
+            image_descriptor_array_sizes.push_back(Shader::MaterialLayers::Limit);
+        } else {
+            image_descriptor_array_sizes.push_back(bind_image(image_index, 0));
+        }
     }
 
     // Second pass to re-bind images that were updated after binding
@@ -3001,23 +3062,29 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         set_slot->key = 0;
     }
 
+    static const auto empty_layers = [] {
+        std::array<vk::DescriptorImageInfo, Shader::MaterialLayers::Limit> result{};
+        result.fill(vk::DescriptorImageInfo{VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral});
+        return result;
+    }();
     u32 image_info_idx = first_image_idx;
     u32 image_binding_idx = 0;
+    u32 slot = 0;
     for (u32 array_size : image_descriptor_array_sizes) {
-        const auto& desc = *image_bindings[image_binding_idx].second;
-        const bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
+        const bool is_storage = array_size && image_bindings[image_binding_idx].second->type ==
+                                                 VideoCore::TextureCache::BindingType::Storage;
         auto& set_write = set_writes[write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
         set_write.dstBinding = binding.unified;
         set_write.dstArrayElement = 0;
-        set_write.descriptorCount = array_size;
+        set_write.descriptorCount = array_size ? array_size : Shader::MaterialLayers::Limit;
         set_write.descriptorType =
             is_storage ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eSampledImage;
-        set_write.pImageInfo = &image_infos[image_info_idx];
+        set_write.pImageInfo = array_size ? &image_infos[image_info_idx] : empty_layers.data();
 
         image_info_idx += array_size;
         image_binding_idx += array_size;
-        binding.unified += array_size;
+        binding.unified += stage.images[slot++].layer_slot ? 1u : array_size;
     }
 
     BindSamplers(stage, prepared, binding, write_index);
@@ -3102,7 +3169,8 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         return false;
     }
     for (const auto& image : stage.images) {
-        if (image.is_written || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+        if (image.layer_slot || image.is_written ||
+            image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
             return false;
         }
     }

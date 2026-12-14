@@ -526,6 +526,24 @@ void BufferCache::ProcessFaultBuffer() {
     fault_manager->ProcessFaultBuffer();
 }
 
+void BufferCache::PrefetchDmaTable(VAddr address) {
+    // Cover small lighting and transform tables even if they straddle a block.
+    // Longer tables still use normal demand paging beyond this initial window.
+    constexpr u32 window = 4096;
+    if (!address || !memory->IsValidGpuMapping(address, window)) {
+        return;
+    }
+    const u64 first = address >> block_shift;
+    if (RangeResident(first, (address + window - 1) >> block_shift)) {
+        return;
+    }
+    const u64 bytes = memory->ClampRangeSize(address, window);
+    if (bytes) {
+        const u64 last = (address + bytes - 1) >> block_shift;
+        EnsureResident(GetArena(first, last), first, last);
+    }
+}
+
 void BufferCache::SynchronizeDmaBuffers() {
     for (const auto& range : resident_ranges) {
         const VAddr device_addr = range.start << block_shift;

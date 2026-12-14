@@ -378,11 +378,11 @@ public:
 
     [[nodiscard]] Value ImageSampleImplicitLod(const Value& handle, const Value& body,
                                                const F32& bias, const Value& offset,
-                                               TextureInstInfo info);
+                                               TextureInstInfo info, const Value& layer = {});
 
     [[nodiscard]] Value ImageSampleExplicitLod(const Value& handle, const Value& body,
                                                const F32& lod, const Value& offset,
-                                               TextureInstInfo info);
+                                               TextureInstInfo info, const Value& layer = {});
 
     [[nodiscard]] Value ImageSampleDrefImplicitLod(const Value& handle, const Value& body,
                                                    const F32& dref, const F32& bias,
@@ -406,7 +406,7 @@ public:
                                       const Value& offset, const F32& lod_clamp,
                                       TextureInstInfo info);
     [[nodiscard]] Value ImageRead(const Value& handle, const Value& coords, const U32& lod,
-                                  const U32& multisampling, TextureInstInfo info);
+                                  const U32& multisampling, TextureInstInfo info, const Value& layer = {});
     void ImageWrite(const Value& handle, const Value& coords, const U32& lod,
                     const U32& multisampling, const Value& color, TextureInstInfo info);
 

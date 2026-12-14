@@ -31,6 +31,8 @@
 #include "controller_prompts.h"
 #include "tearaway_pad_prompts.h"
 #include "tearaway_frame_clock.h"
+#include "tearaway_photo.h"
+#include "guest_hook.h"
 #include "ultrawide_camera.h"
 #include "ultrawide_layout.h"
 #include "ultrawide_screen.h"
@@ -882,15 +884,21 @@ int main(int argc, char **argv) {
                                    aln_ultrawide_active(render_target.width, render_target.height);
     const size_t ultrawide_camera_bytes = ultrawide_menu_fov ? ultrawide_camera_stub_bytes() : 0;
     const size_t pad_prompt_bytes=tearaway_build ? tearaway_pad_prompts_stub_bytes() : 0;
+    const size_t photo_bytes=tearaway_build && !cpu_only ? guest_hook_stub_size() : 0;
     const size_t clock_bytes=tearaway_build && !cpu_only && aln_tearaway_gameplay_rate(settings_file)==120
                            ? tearaway_frame_clock_stub_bytes() : 0;
     const size_t all_hook_bytes = skip_intro_bytes + exit_game_bytes + status_bytes + stepper_bytes + cheat_bytes +
-        ultrawide_camera_bytes + clock_bytes + pad_prompt_bytes;
+        ultrawide_camera_bytes + photo_bytes + clock_bytes + pad_prompt_bytes;
     const size_t hook_bytes = all_hook_bytes ? round_page(all_hook_bytes) : 0;
     /* The hook stubs follow the image, within a jump of it. */
     image = allocate(round_page(size) + hook_bytes);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
+    if (photo_bytes) {
+        uint8_t *photo_stub=image+round_page(size)+all_hook_bytes-pad_prompt_bytes-clock_bytes-photo_bytes;
+        puts(tearaway_photo_install(image,size,entry,photo_stub,photo_bytes)
+             ? "Tearaway: photo focus guard enabled" : "Tearaway: unrecognized photo routine, guard disabled");
+    }
     uint8_t *clock_stub=clock_bytes ? image+round_page(size)+all_hook_bytes-pad_prompt_bytes-clock_bytes : NULL;
     const int clock_supported=tearaway_build && tearaway_frame_clock_setup(image,size,entry,clock_stub,clock_bytes);
     const unsigned guest_vblank_hz=clock_supported && clock_bytes ? 120 : 60;

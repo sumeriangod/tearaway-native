@@ -206,6 +206,16 @@ function Test-ReleaseProgram([string]$Path) {
     if ($pe -le 0 -or $pe + 24 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550) { return 'not a PE file' }
     if ([BitConverter]::ToUInt32($bytes, $pe + 8) -ne 0) { return 'the PE header has a link time stamp' }
     if ([BitConverter]::ToUInt32($bytes, $pe + 16) -ne 0) { return 'it still has a COFF symbol table' }
+    # Latin-1 maps each byte to one character for an exact ordinal search.
+    # An incremental link used to retain the previous .incbin contents.
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    $image = $latin1.GetString($bytes)
+    foreach ($version in '1.00', '1.04') {
+        $catalog = [IO.File]::ReadAllBytes((Join-Path $root "gpu/shader_recipes/CUSA00562-$version.bin"))
+        if (!$catalog.Length -or !$image.Contains($latin1.GetString($catalog))) {
+            return "the embedded shader catalog for $version is missing or out of date"
+        }
+    }
     return $null
 }
 

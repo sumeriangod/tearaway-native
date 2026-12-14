@@ -40,9 +40,9 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 18u; // Deterministic resource tables and startup mappings.
-static constexpr u32 ShaderMetaVersion = 11u; // Older entries may contain walkers permanently patched after a bad read.
-static constexpr u32 PipelineKeyVersion = 11u; // Rebuild pipelines using the old depth-of-field shaders.
+static constexpr u32 ShaderBinaryVersion = 21u; // Up to 20 surface layers per texture array.
+static constexpr u32 ShaderMetaVersion = 13u; // Surface layers and dynamic constant table bases.
+static constexpr u32 PipelineKeyVersion = 11u; // Catalog keys are remapped to the rebuilt shader modules.
 static constexpr size_t MaxStoredPermutations = 32;
 static constexpr u32 Wave64MetaTag = 0x34365657; // WV64
 } // namespace Serialization
@@ -1961,7 +1961,8 @@ bool Info::Deserialize(Serialization::Archive& ar) {
 
     info.Read(this, sizeof(Shader::InfoPersistent));
     info.Read(flattened_ud_buf);
-    if (buffers.size() > buffers.capacity() || images.size() > images.capacity() ||
+    if (dynamic_tables.size() > dynamic_tables.capacity() ||
+        buffers.size() > buffers.capacity() || images.size() > images.capacity() ||
         samplers.size() > samplers.capacity() || fmasks.size() > fmasks.capacity() ||
         u32(sw_stage) >= MaxStageTypes || resource_guards.num_atoms > Shader::ResourceGuards::MaxAtoms ||
         resource_guards.num_groups > Shader::ResourceGuards::MaxGroups ||
