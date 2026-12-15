@@ -68,11 +68,8 @@ def every_isolated_invocation_disables_bytecode() -> None:
 
 def prompt_check_exports_nothing() -> None:
     powershell = (ROOT / "tools/test.ps1").read_text(encoding="utf-8")
-    lines = [line for line in powershell.splitlines() if "verify_prompts.py" in line and "Add-Suite" in line]
-    check(len(lines) == 1 and "--no-export" in lines[0], "tools/test.ps1 still exports prompt images")
     shell = (ROOT / "tools/build.sh").read_text(encoding="utf-8")
-    lines = [line for line in shell.splitlines() if "prompt_test" in line and "suite " in line]
-    check(len(lines) == 1 and "--no-export" in lines[0], "tools/build.sh still exports prompt images")
+    check("verify_prompts.py" not in powershell + shell, "test runs must not export prompt assets")
     check("PYTHONDONTWRITEBYTECODE=1" in shell, "tools/build.sh does not stop child bytecode")
     check("PYTHONDONTWRITEBYTECODE = '1'" in powershell, "tools/test.ps1 does not stop child bytecode")
 

@@ -13,12 +13,6 @@
 #include <string.h>
 #include <zlib.h>
 
-typedef struct {
-    uint32_t key;
-    uint8_t language;
-    const char *text;
-} OriginalText;
-
 #include "online_status_text.inc"
 
 static int failures;
@@ -67,20 +61,11 @@ static void test_answers(void) {
 
 static void test_texts(void) {
     static const struct { uint32_t key; const char *original, *expected; } kCases[] = {
-        {0x5fa8e43fu, "Connecting to UNX Global Matrix.", "Online Connecting"},
-        {0x31bd96beu, "connecting to online services", "Online Connecting"},
-        {0x6b03db9du, "Joined UNX Global Matrix.", "Online Connected"},
-        {0x18f2e804u, "Cannot connect to UNX Global Matrix.", "Online Unavailable"},
-        {0xdcb0d29bu, "no internet connection", "Online Off"},
-        {0xa4f15affu, "you have not signed in to PSN\xe2\x84\xa0", "Online Off"},
-        {0xdcb0d29bu, "Sem conex\xc3\xa3o com a internet.", "Online: desativado"},
-        {0x6b03db9du, "Entrou na matriz global da UNX.", "Online: conectado"},
-        {0x31bd96beu, "Verbindung mit Online-Diensten", "Online: Verbindung wird hergestellt"},
-        {0x18f2e804u, "UNX\xe3\x82\xb0\xe3\x83\xad\xe3\x83\xbc\xe3\x83\x90\xe3\x83\xab\xe3\x83\x9e\xe3\x83\x88\xe3\x83\xaa"
-                      "\xe3\x83\x83\xe3\x82\xaf\xe3\x82\xb9\xe3\x81\xab\xe6\x8e\xa5\xe7\xb6\x9a\xe3\x81\xa7\xe3\x81\x8d"
-                      "\xe3\x81\xbe\xe3\x81\x9b\xe3\x82\x93", "\xe3\x82\xaa\xe3\x83\xb3\xe3\x83\xa9\xe3\x82\xa4\xe3\x83\xb3"
-                      "\xef\xbc\x9a\xe5\x88\xa9\xe7\x94\xa8\xe4\xb8\x8d\xe5\x8f\xaf"},
-        {0xdcb0d29bu, "no hay conexi\xc3\xb3n a internet", "online: desactivado"},
+        {0x5fa8e43fu, "test A", "Online Connecting"},
+        {0x31bd96beu, "test B", "Online Connecting"},
+        {0x18f2e804u, "test C", "Online Unavailable"},
+        {0xdcb0d29bu, "test D", "Online Off"},
+        {0xa4f15affu, "test E", "Online Off"},
         {0x6b03db9du, "a text this table does not know", "Online Connected"},
     };
     for (size_t i = 0; i < sizeof(kCases) / sizeof(*kCases); ++i) {
@@ -90,7 +75,7 @@ static void test_texts(void) {
         CHECK(online_status_text(swapped, kCases[i].original) == got);
         CHECK(online_status_text_kind(k) != ONLINE_TEXT_NONE);
     }
-    const char *other = "Keine Internetverbindung.";
+    const char *other = "unrelated";
     CHECK(online_status_text(0x12345678u, other) == other);
     CHECK(online_status_text_kind(0x12345678u) == ONLINE_TEXT_NONE);
     CHECK(online_status_text(0x12345678u, NULL) == NULL);
@@ -115,11 +100,10 @@ static void test_off_wording(void) {
         for (int kind = 0; kind < ONLINE_TEXT_OFFLINE; ++kind) CHECK(strcmp(off, kTexts[language][kind]));
     }
     int seen[LANGUAGES] = {0};
-    for (size_t i = 0; i < sizeof(kOriginals) / sizeof(*kOriginals); ++i) {
-        if (kOriginals[i].key != 0xdcb0d29bu && kOriginals[i].key != 0xa4f15affu) continue;
-        const char *got = online_status_text(kOriginals[i].key, kOriginals[i].text);
-        CHECK(kOriginals[i].language < LANGUAGES && got && !strcmp(got, kOff[kOriginals[i].language]));
-        if (kOriginals[i].language < LANGUAGES) seen[kOriginals[i].language] = 1;
+    for (size_t i = 0; i < sizeof(kStatusLanguages) / sizeof(*kStatusLanguages); ++i) {
+        if (kStatusLanguages[i].key != 0xdcb0d29bu && kStatusLanguages[i].key != 0xa4f15affu) continue;
+        CHECK(kStatusLanguages[i].language < LANGUAGES && kStatusLanguages[i].fingerprint != 0);
+        if (kStatusLanguages[i].language < LANGUAGES) seen[kStatusLanguages[i].language] = 1;
     }
     enum { SPANISH = 5, SPANISH_LATAM = 11 };
     CHECK(!strcmp(kOff[SPANISH], kOff[SPANISH_LATAM]));

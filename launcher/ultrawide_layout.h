@@ -7,10 +7,27 @@
 #include <stddef.h>
 
 #ifdef __cplusplus
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace aln {
+
+// Only block identities. The menu layout itself is read from the installed archive.
+struct MenuLayoutBlock {
+    const char *build;
+    uint64_t offset;
+    uint32_t original_zsize, original_dsize, original_crc32, block_units;
+    static constexpr uint32_t payload_offset = 0x30;
+};
+
+inline constexpr MenuLayoutBlock kMenuLayouts[] = {
+    {"CUSA00062-1.00", 0x475a5580, 16573u, 301868u, 0xd6dfdefau, 260u},
+    {"CUSA04430-1.00", 0x488f3c80, 17276u, 319328u, 0xb153cfcfu, 271u},
+    {"CUSA00062-1.06", 0x4931f480, 19825u, 369401u, 0x16274735u, 311u},
+};
+
+const MenuLayoutBlock *FindMenuLayout(const char *build);
 
 struct UltrawideLayoutCount {
     int backdrops = 0;
@@ -29,10 +46,8 @@ bool WidenMenuLayout(std::vector<unsigned char> &payload, size_t source_offset, 
 extern "C" {
 #endif
 
-// Serves the widened menu_layout through the stream.dat overlay for a render target of width x height; registered after
-// the controller prompts so it is built on the Xbox layout when `xbox_layout` is set. 1 when registered, 0 when the
-// frame is not wider than 16:9, -1 on failure; `detail` says what happened.
-int aln_ultrawide_layout_install(const char *app0, const char *build_key, int width, int height, int xbox_layout,
+// Returns 1 when installed, 0 for standard aspect ratios and -1 on failure.
+int aln_ultrawide_layout_install(const char *app0, const char *build_key, int width, int height,
                                  char *detail, size_t detail_size);
 
 #ifdef __cplusplus

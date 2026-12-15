@@ -1,6 +1,6 @@
 """Checks every guest patch site of every supported build against its prepared executable and stream.dat: the
-resolution, frame rate, Skip Intro, Exit Game, menu button and Issue5Diag stepper sites, and the stream.dat blocks the Exit Game bytecode
-and the Xbox prompts rewrite. No two sites of one build may overlap.
+resolution, frame rate, Skip Intro, Exit Game, menu button and Issue5Diag stepper sites, and the stream.dat blocks for the Exit Game bytecode
+and the menu layout. No two sites of one build may overlap.
 
 A build whose prepared folder is missing fails unless --allow-missing-data is passed.
 Usage: python tests/patch_site_tests.py [--require-data|--allow-missing-data]
@@ -973,23 +973,14 @@ def check_stream(label, folder, build):
             check(payload_crc(stream, offset, 0x28, zsize) == crc, f'{label}: the Stated bytecode CRC differs')
             check_local_coop(label, build, stream, offset, zsize, dsize)
             blocks.append((offset, units))
-        data = (ROOT / 'launcher' / 'controller_prompts_data.c').read_text(encoding='utf-8')
-        glyphs = (ROOT / 'launcher' / 'controller_prompts_glyphs_data.c').read_text(encoding='utf-8')
-        prompt_rows = re.findall(r'\{"' + re.escape(build) + r'", "(\w+)", (0x[0-9a-f]+), (\d+)u, (\d+)u, (0x[0-9a-f]+)u, '
-                                 r'(\d+)u, \d+u, (0x[0-9a-f]+u|\d+u)', data)
-        glyph_rows = re.findall(r'\{"' + re.escape(build) + r'", "(\w+)", (0x[0-9a-f]+), (\d+)u, (\d+)u, (0x[0-9a-f]+)u, '
-                                r'(\d+)u, k_\w+_masks', glyphs)
-        # The three Latin fonts and the icons; CUSA04430 and 1.06 add their Korean, Japanese and two Chinese fonts.
-        atlases = 4 if build == 'CUSA00062-1.00' else 8
-        check(len(prompt_rows) == 9 and len(glyph_rows) == atlases, f'{label}: {len(prompt_rows)} prompt and '
-              f'{len(glyph_rows)} glyph rows (expected 9 and {atlases})')
-        for name, offset, zsize, dsize, crc, units, last in prompt_rows + [row + ('',) for row in glyph_rows]:
-            offset, zsize, dsize, crc, units = int(offset, 16), int(zsize), int(dsize), int(crc, 16), int(units)
-            kind = block_header(stream, offset)[5]
-            payload = {0x54455820: 40, 0x53434E45: 0x94, 0x53435249: 0x30}.get(kind, 0)
-            check(payload and block_header(stream, offset)[:5] == (offset // 64, zsize, dsize, units, offset // 64),
-                  f'{label}: the {name} block differs')
-            check(payload and payload_crc(stream, offset, payload, zsize) == crc, f'{label}: the {name} CRC differs')
+        layout = (ROOT / 'launcher' / 'ultrawide_layout.h').read_text(encoding='utf-8')
+        row = re.search(r'\{"' + re.escape(build) + r'", (0x[0-9a-f]+), (\d+)u, (\d+)u, (0x[0-9a-f]+)u, (\d+)u\}', layout)
+        check(row is not None, f'{label}: no menu layout block')
+        if row:
+            offset, zsize, dsize, crc, units = (int(value, 0) for value in row.groups())
+            check(block_header(stream, offset) == (offset // 64, zsize, dsize, units, offset // 64, 0x53435249),
+                  f'{label}: the menu layout block differs')
+            check(payload_crc(stream, offset, 0x30, zsize) == crc, f'{label}: the menu layout CRC differs')
             blocks.append((offset, units))
         fixes = re.findall(r'\{"' + re.escape(build) + r'", (0x[0-9a-f]+)u, (\d+)u, (\d+)u, (\d+)u, (0x[0-9a-f]+)u, \d+u\}',
                            (ROOT / 'launcher' / 'text_fix.c').read_text(encoding='utf-8'))

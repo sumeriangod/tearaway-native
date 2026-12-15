@@ -42,12 +42,6 @@ int online_status_answer(uint32_t magic, int state) {
 }
 
 /* ---- texts ---- */
-typedef struct {
-    uint32_t key;
-    uint8_t language;
-    const char *text;
-} OriginalText;
-
 #include "online_status_text.inc"
 
 /* The box's keys, as the script's string table hashes them; the localization file stores them byte-swapped. */
@@ -82,11 +76,17 @@ const char *online_status_text(uint32_t key, const char *original) {
     const int i = key_index(key);
     if (i < 0) return original;
     int language = ENGLISH;
-    for (size_t j = 0; original && j < sizeof(kOriginals) / sizeof(*kOriginals); ++j)
-        if (kOriginals[j].key == kKeys[i].key && !strcmp(kOriginals[j].text, original)) {
-            language = kOriginals[j].language;
-            break;
+    if (original) {
+        uint64_t fingerprint = 14695981039346656037ULL;
+        for (const unsigned char *p = (const unsigned char *)original; *p; ++p)
+            fingerprint = (fingerprint ^ *p) * 1099511628211ULL;
+        for (size_t j = 0; j < sizeof(kStatusLanguages) / sizeof(*kStatusLanguages); ++j) {
+            if (kStatusLanguages[j].key == kKeys[i].key && kStatusLanguages[j].fingerprint == fingerprint) {
+                language = kStatusLanguages[j].language;
+                break;
+            }
         }
+    }
     return kTexts[language][kKeys[i].kind];
 }
 

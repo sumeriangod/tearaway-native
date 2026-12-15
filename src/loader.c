@@ -28,7 +28,6 @@
 #include "online_status.h"
 #include "exit_game_stream.h"
 #include "text_fix.h"
-#include "controller_prompts.h"
 #include "tearaway_pad_prompts.h"
 #include "tearaway_frame_clock.h"
 #include "tearaway_photo.h"
@@ -69,7 +68,6 @@ static unsigned char *image;
 static const AlnResolution *render_resolution=&aln_resolutions[0];
 static const AlnAspectRatio *aspect_ratio=&aln_aspect_ratios[0];
 static AlnResolution render_target;
-static int xbox_menu_layout;
 static size_t page_size;
 typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
 static LinkedModule modules[16];
@@ -467,7 +465,7 @@ static void install_ultrawide_layout(const char *app0, const char *build_key, co
     aln_ultrawide_menu_screen_install(app0, build_key, width, height, screen, sizeof(screen));
     if (!(patches->applied & ALN_SCRIPT_ULTRAWIDE))
         snprintf(detail, sizeof(detail), "menu backgrounds unchanged: %s", patches->ultrawide);
-    else if (aln_ultrawide_layout_install(app0, build_key, width, height, xbox_menu_layout, detail, sizeof(detail)) < 0)
+    else if (aln_ultrawide_layout_install(app0, build_key, width, height, detail, sizeof(detail)) < 0)
         snprintf(detail + strlen(detail), sizeof(detail) - strlen(detail), " (menu backgrounds unchanged)");
     printf("True Ultrawide: %dx%d, aspect %.3f: %s; %s\n", width,
            height, aln_ultrawide_aspect(width, height), screen, detail);
@@ -739,12 +737,6 @@ int main(int argc, char **argv) {
         runtime_file_voice_fallback(aln_game_language_locale(game_language));
         runtime_content_load_addons(app0);
         if (legacy_scripts) {
-            char prompts_detail[160]="";
-            if (aln_controller_prompts_install(settings_file,app0,build_key,prompts_detail,sizeof(prompts_detail))==0) {
-                xbox_menu_layout=aln_controller_prompts_style(settings_file)==ALN_PROMPTS_XBOX;
-                printf("Controller prompts: %s\n",prompts_detail[0] ? prompts_detail : "PlayStation (original)");
-            } else
-                printf("Controller prompts: Xbox unavailable (%s)\n",prompts_detail);
             char text_detail[160]="";
             const int fixed=aln_text_fix_install(app0,build_key,text_detail,sizeof(text_detail));
             if (fixed>0) printf("Text fixes: %s\n",text_detail);

@@ -1208,7 +1208,7 @@ void TestPreparedBuilds(const fs::path& scratch) {
         const std::string own = label + " table: accepted";
         for (const char* feature : {"Render Resolution:", "Skip Intro:", "Exit Game: Options and Select Campaign rows:",
                                     "Cheats: script sites:", "True Ultrawide: videos and pause covers:", "Stated bytecode block (DATS):",
-                                    "True Ultrawide: menu screen:", "Xbox prompts:"}) {
+                                    "True Ultrawide: menu screen:", "True Ultrawide: menu layout:"}) {
             bool accepted = false;
             for (size_t i = 0; i < d.lines.size(); ++i) {
                 if (d.lines[i].find(feature) == std::string::npos) continue;

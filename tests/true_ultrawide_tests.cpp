@@ -19,7 +19,6 @@
 #include "aln_renderer.h"
 #include "aln_resolution.h"
 #include "aln_ultrawide.h"
-#include "controller_prompts.h"
 #include "exit_game_script.h"
 #include "online_status_script.h"
 #include "runtime.h"
@@ -353,14 +352,6 @@ void CheckWidened(const std::string &before, const std::string &after, double ha
             CHECK(n.left == -1.78 && n.right == 1.78 && n.top == 1 && n.bottom == -1.1);
 }
 
-const AlnControllerScenePatch *MenuLayout(const char *build) {
-    size_t count = 0;
-    const AlnControllerScenePatch *table = AlnControllerScenePatches(&count);
-    for (size_t i = 0; i < count; ++i)
-        if (!std::strcmp(table[i].build, build) && !std::strcmp(table[i].name, "menu_layout")) return &table[i];
-    return nullptr;
-}
-
 constexpr size_t kLayoutSource = 0x18;
 
 void TestSyntheticLayout() {
@@ -401,33 +392,31 @@ void TestSyntheticLayout() {
 }
 
 void TestRealLayout(const char *build, std::ifstream &file) {
-    const AlnControllerScenePatch *block = MenuLayout(build);
+    const auto *block = aln::FindMenuLayout(build);
     CHECK(block != nullptr);
     if (!block) return;
-    std::vector<unsigned char> compressed(block->original_zsize), original(block->original_dsize), xbox(block->original_dsize);
+    std::vector<unsigned char> compressed(block->original_zsize), original(block->original_dsize);
     CHECK(ReadBlock(file, block->offset + block->payload_offset, compressed));
     CHECK(crc32(0L, compressed.data(), static_cast<uInt>(compressed.size())) == block->original_crc32);
-    CHECK(Inflate(compressed.data(), compressed.size(), original) && Inflate(block->data, block->zsize, xbox));
+    CHECK(Inflate(compressed.data(), compressed.size(), original));
     const uint64_t capacity = static_cast<uint64_t>(block->block_units) * 64 - block->payload_offset;
     for (const Shape &shape : kWide) {
         const double half = aln_ultrawide_box_half_width(shape.width, shape.height);
-        for (int style = 0; style < 2; ++style) {
-            std::vector<unsigned char> edited = style ? xbox : original;
-            const std::string base(edited.begin() + kLayoutSource, edited.end());
-            int targets = 0;
-            for (const Box &box : Boxes(base)) targets += Target(box);
-            aln::UltrawideLayoutCount count;
-            std::string error;
-            CHECK(aln::WidenMenuLayout(edited, kLayoutSource, half, count, error));
-            CHECK(count.backdrops + count.bars == targets && edited.size() == original.size());
-            CheckWidened(base, std::string(edited.begin() + kLayoutSource, edited.end()), half, targets);
-            uLongf packed = compressBound(static_cast<uLong>(edited.size()));
-            std::vector<unsigned char> out(packed);
-            CHECK(compress2(out.data(), &packed, edited.data(), static_cast<uLong>(edited.size()), 9) == Z_OK && packed <= capacity);
-            if (shape.width == 3360 && style == 0)
-                std::printf("%s menu_layout: %d boxes, %lu of %llu bytes at +-%.2f\n", build, targets, static_cast<unsigned long>(packed),
-                            static_cast<unsigned long long>(capacity), half);
-        }
+        std::vector<unsigned char> edited = original;
+        const std::string base(edited.begin() + kLayoutSource, edited.end());
+        int targets = 0;
+        for (const Box &box : Boxes(base)) targets += Target(box);
+        aln::UltrawideLayoutCount count;
+        std::string error;
+        CHECK(aln::WidenMenuLayout(edited, kLayoutSource, half, count, error));
+        CHECK(count.backdrops + count.bars == targets && edited.size() == original.size());
+        CheckWidened(base, std::string(edited.begin() + kLayoutSource, edited.end()), half, targets);
+        uLongf packed = compressBound(static_cast<uLong>(edited.size()));
+        std::vector<unsigned char> out(packed);
+        CHECK(compress2(out.data(), &packed, edited.data(), static_cast<uLong>(edited.size()), 9) == Z_OK && packed <= capacity);
+        if (shape.width == 3360)
+            std::printf("%s menu_layout: %d boxes, %lu of %llu bytes at +-%.2f\n", build, targets, static_cast<unsigned long>(packed),
+                        static_cast<unsigned long long>(capacity), half);
     }
 }
 
@@ -537,20 +526,20 @@ void TestRealMapAndVideoSites(const char *build, const UltrawideScriptBuild &tab
     std::printf("%s bytecode: %d page sites redirected, map helper has %zu callers\n", build, ULTRAWIDE_PAGE_SITES, jumps);
 }
 
-// The guest's read of stream.dat after the overlays: menu_layout widened on the Xbox layout, the screen pieces widened,
+// The guest's read of stream.dat after the overlays: menu_layout widened from the installed archive, the screen pieces widened,
 // and nothing registered at 16:9.
 void TestOverlay(const char *build, const std::filesystem::path &app0) {
-    const AlnControllerScenePatch *block = MenuLayout(build);
+    const auto *block = aln::FindMenuLayout(build);
     if (!block) return;
     const TestTempDir fixture("aln-true-ultrawide");
     const auto& user = fixture.path;
     runtime_file_configure(app0.string().c_str(), user.string().c_str());
     char detail[160] = "";
-    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 1920, 1080, 0, detail, sizeof(detail)) == 0);
-    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 2560, 1440, 0, detail, sizeof(detail)) == 0);
+    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 1920, 1080, detail, sizeof(detail)) == 0);
+    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 2560, 1440, detail, sizeof(detail)) == 0);
     CHECK(aln_ultrawide_menu_screen_install(app0.string().c_str(), build, 2560, 1440, detail, sizeof(detail)) == 0);
-    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), "CUSA99999-1.00", 3360, 1440, 0, detail, sizeof(detail)) < 0);
-    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 3360, 1440, 1, detail, sizeof(detail)) == 1);
+    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), "CUSA99999-1.00", 3360, 1440, detail, sizeof(detail)) < 0);
+    CHECK(aln_ultrawide_layout_install(app0.string().c_str(), build, 3360, 1440, detail, sizeof(detail)) == 1);
     std::printf("%s overlay: %s\n", build, detail);
     CHECK(aln_ultrawide_menu_screen_install(app0.string().c_str(), build, 3360, 1440, detail, sizeof(detail)) == 1);
     std::printf("%s overlay: %s\n", build, detail);

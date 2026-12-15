@@ -41,14 +41,13 @@ GUEST_PATCHES = {
     'Skip Intro': 'src/skip_intro.c',
     'Exit Game: Options': 'src/exit_game.c launcher/exit_game_script.c',
     'Exit Game: Select Campaign': 'src/exit_game.c launcher/exit_game_script.c',
-    'Xbox prompts': 'launcher/controller_prompts_data.c launcher/controller_prompts_glyphs_data.c',
     'Asian Menu Buttons': 'launcher/menu_buttons.c',
     'Online status': 'src/online_status.c',
 }
 
 FEATURES = (
-    'Boot', 'Save', 'Trophies', 'Audio', 'Controller support', 'PlayStation Original prompts', 'Xbox prompts',
-    'Xbox prompts in every language', 'Asian Menu Buttons', 'Skip Intro', 'Exit Game: Options',
+    'Boot', 'Save', 'Trophies', 'Audio', 'Controller support', 'PlayStation Original prompts',
+    'Asian Menu Buttons', 'Skip Intro', 'Exit Game: Options',
     'Exit Game: Select Campaign', '60 FPS', 'Frame rate', 'Render Resolution', 'Aspect Ratio', 'True Ultrawide', 'GPU heap scaling',
     'SMAA', 'FSR', 'Texture filtering', 'Online', 'Friends', 'Online status', 'Matching2', 'P2P',
     'Sessions and invitations', 'Local co-op', 'Voice-Over Language text fix',
@@ -67,7 +66,7 @@ PLATFORM_CHEATS = ('Infinite Health', 'Infinite Ammo', 'Infinite Rush', 'Fast Co
                    'Movement Speed', 'No Clip', 'Stealth Mode')
 
 # Features whose note is shown even when SUPPORTED: the notes that differ between builds.
-NOTED = ('Save', 'Xbox prompts', 'Xbox prompts in every language', 'Asian Menu Buttons', 'Local co-op',
+NOTED = ('Save', 'Asian Menu Buttons', 'Local co-op',
          'Voice-Over Language text fix', 'Install Game', 'Install Update', 'Remove Update', 'DLC',
          'Store shortcut removal', 'No Clip', 'Stealth Mode')
 
@@ -102,7 +101,7 @@ def _cheats(noclip):
     return rows
 
 
-def _common(save, prompts, languages, menu_buttons, install_update, remove_update, dlc, online, local_coop,
+def _common(save, menu_buttons, install_update, remove_update, dlc, online, local_coop,
             noclip, text_fix=_TEXT_FIX_NONE, store=_STORE_NONE):
     return {
         'Boot': (SUPPORTED, MANUAL, 'boot image of this build'),
@@ -111,8 +110,6 @@ def _common(save, prompts, languages, menu_buttons, install_update, remove_updat
         'Audio': (SUPPORTED, MANUAL, _RUNTIME),
         'Controller support': (SUPPORTED, MANUAL, _RUNTIME),
         'PlayStation Original prompts': (SUPPORTED, STATIC, 'the game\'s own assets, untouched'),
-        'Xbox prompts': (SUPPORTED, STATIC, prompts),
-        'Xbox prompts in every language': (SUPPORTED, HEADLESS, languages),
         'Asian Menu Buttons': menu_buttons,
         'Skip Intro': (SUPPORTED, STATIC, 'Controller_Orbis hooks'),
         'Exit Game: Options': (SUPPORTED, HEADLESS, 'last of 6 rows; ' + _EXIT_MENUS),
@@ -151,14 +148,11 @@ def _common(save, prompts, languages, menu_buttons, install_update, remove_updat
     }
 
 
-_LATIN = '15 languages, Latin and Cyrillic fonts'
-_ASIAN = '18 languages: 15 on the Latin and Cyrillic fonts, kr, jp, cn on their own fonts'
 _MENU_ON = 'Off: Cross confirms, Circle cancels; On: the reverse, through the engine getters'
 
 PARITY = {
     'CUSA00062-1.00': _common(
-        'user\\savedata\\CUSA00062', '7 textures, 2 scenes, 4 glyph atlases',
-        _LATIN + ' share the 3 redrawn atlases; tests/prompt_language_tests.py',
+        'user\\savedata\\CUSA00062',
         (UNAVAILABLE, STATIC, 'Cross always confirms: the menu scripts compare with Cross and ask no engine getter'),
         (SUPPORTED, HEADLESS, 'base of the 1.06 update; ' + _INSTALL),
         (UNAVAILABLE, HEADLESS, 'nothing to remove: the base; removing 1.06 returns here; ' + _INSTALL),
@@ -168,8 +162,7 @@ PARITY = {
         'lobby key CUSA00062-1.00', (UNAVAILABLE, STATIC, _NO_LOCAL_COOP),
         _NOCLIP + '; this build has no fall_through drop to skip'),
     'CUSA00062-1.06': _common(
-        'user\\savedata\\CUSA00062, shared with 1.00', '7 textures, 2 scenes, 8 glyph atlases',
-        _ASIAN + '; every font redrawn; tests/prompt_language_tests.py',
+        'user\\savedata\\CUSA00062, shared with 1.00',
         (SUPPORTED, HEADLESS, _MENU_ON + '; native Off; tests/menu_buttons_tests.c'),
         (SUPPORTED, HEADLESS, 'laid over CUSA00062 1.00; ' + _INSTALL),
         (SUPPORTED, HEADLESS, 'official layers only; returns to 1.00; ' + _INSTALL),
@@ -182,8 +175,7 @@ PARITY = {
         _NOCLIP + '; its fall_through drop skipped; crossing confirmed in game on Windows',
         store=(SUPPORTED, HEADLESS, 'the Y PlayStation Store prompt of UPGRADES / STATUS; tests/store_shortcut_tests.c')),
     'CUSA04430-1.00': _common(
-        'user\\savedata\\CUSA04430', '7 textures, 2 scenes, 8 glyph atlases',
-        _ASIAN + '; every font redrawn; tests/prompt_language_tests.py',
+        'user\\savedata\\CUSA04430',
         (SUPPORTED, HEADLESS, _MENU_ON + '; native On; tests/menu_buttons_tests.c'),
         (UNAVAILABLE, STATIC, 'no CUSA04430 update is known; the profile has no update build'),
         (UNAVAILABLE, STATIC, 'no CUSA04430 update is known'),
@@ -276,7 +268,6 @@ PLATFORM_FEATURES = {
                                                 'shows the game full screen'),
     'Skip Intro': (_S, _S, _S, 'Skip Intro', 'the same guest patch'),
     'Exit Game': (_S, _S, _S, 'Exit Game: Options', 'the same menu patch'),
-    'Xbox and PlayStation prompts': (_S, _S, _S, 'Xbox prompts', 'the same patched assets'),
     'Asian Menu Buttons': (_S, _S, _S, 'Asian Menu Buttons', 'the same engine getters'),
     'Voice-Over Language text fix': (_S, _S, _S, 'Voice-Over Language text fix', 'the same stream.dat patch'),
     'Controller and keyboard input': (_S, _S, _S, 'Controller support', 'SDL3; Steam Input on the Steam Deck'),

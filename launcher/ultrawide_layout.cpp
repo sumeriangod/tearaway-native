@@ -13,7 +13,6 @@
 #include <zlib.h>
 
 #include "aln_ultrawide.h"
-#include "controller_prompts.h"
 #include "runtime.h"
 #include "utf8.h"
 
@@ -181,17 +180,20 @@ bool WidenMenuLayout(std::vector<unsigned char> &payload, size_t source_offset, 
     return true;
 }
 
+const MenuLayoutBlock *FindMenuLayout(const char *build) {
+    if (build)
+        for (const auto &block : kMenuLayouts)
+            if (!std::strcmp(block.build, build)) return &block;
+    return nullptr;
+}
+
 } // namespace aln
 
 extern "C" int aln_ultrawide_layout_install(const char *app0, const char *build_key, int width, int height,
-                                            int xbox_layout, char *detail, size_t detail_size) {
+                                            char *detail, size_t detail_size) {
     const double half_width = aln_ultrawide_box_half_width(width, height);
     if (half_width <= 0) return Report(detail, detail_size, 0, "not wider than 16:9");
-    size_t count = 0;
-    const AlnControllerScenePatch *table = AlnControllerScenePatches(&count);
-    const AlnControllerScenePatch *block = nullptr;
-    for (size_t i = 0; build_key && i < count; ++i)
-        if (!std::strcmp(table[i].build, build_key) && !std::strcmp(table[i].name, "menu_layout")) block = &table[i];
+    const auto *block = aln::FindMenuLayout(build_key);
     if (!block) return Report(detail, detail_size, -1, "not a supported build");
     if (!app0 || !*app0) return Report(detail, detail_size, -1, "no game folder");
     const std::filesystem::path archive = aln::PathFromUtf8(app0) / "stream.dat";
@@ -212,9 +214,8 @@ extern "C" int aln_ultrawide_layout_install(const char *app0, const char *build_
         crc32(0L, compressed.data(), static_cast<uInt>(compressed.size())) != block->original_crc32)
         return Report(detail, detail_size, -1, "menu layout identity mismatch");
     std::vector<unsigned char> payload;
-    const bool inflated = xbox_layout ? Inflate(block->data, block->zsize, block->original_dsize, payload)
-                                      : Inflate(compressed.data(), compressed.size(), block->original_dsize, payload);
-    if (!inflated) return Report(detail, detail_size, -1, "the menu layout does not inflate");
+    if (!Inflate(compressed.data(), compressed.size(), block->original_dsize, payload))
+        return Report(detail, detail_size, -1, "the menu layout does not inflate");
     aln::UltrawideLayoutCount widened;
     std::string error;
     if (!aln::WidenMenuLayout(payload, kSourceOffset, half_width, widened, error))

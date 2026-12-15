@@ -643,10 +643,9 @@ target_compile_definitions(aln-avplayer-thread-tests PRIVATE ALN_SOURCE_DIR="${C
 target_compile_options(aln-avplayer-thread-tests PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(aln-avplayer-thread-tests PRIVATE Threads::Threads)
 
-# Focused tests of the controller prompt style, asset patch identity and generated Xbox glyph table (tools/test.ps1,
-# tools/build.sh --test); not part of the default build.
+# Prompt style parsing. The Tearaway and local pad suites cover labels and automatic input switching.
 add_executable(aln-controller-prompts-tests EXCLUDE_FROM_ALL tests/controller_prompts_tests.c
-    launcher/controller_prompts_style.c launcher/controller_prompts_data.c)
+    launcher/controller_prompts_style.c)
 target_include_directories(aln-controller-prompts-tests PRIVATE launcher)
 target_compile_options(aln-controller-prompts-tests PRIVATE -Wall -Wextra -Werror)
 
@@ -654,7 +653,7 @@ target_compile_options(aln-controller-prompts-tests PRIVATE -Wall -Wextra -Werro
 # on the prepared builds and the overlay the guest reads (tools/test.ps1, tools/build.sh --test); not part of the default build.
 add_executable(aln-true-ultrawide-tests EXCLUDE_FROM_ALL tests/true_ultrawide_tests.cpp launcher/ultrawide_layout.cpp
     launcher/ultrawide_screen.cpp launcher/ultrawide_screen_pieces.c src/ultrawide_camera.c src/guest_hook.c
-    launcher/ultrawide_script.c launcher/controller_prompts_data.c launcher/exit_game_script.c
+    launcher/ultrawide_script.c launcher/exit_game_script.c
     launcher/online_status_script.c launcher/resolution.c src/video_side_fill.c src/runtime_file.c
     $<$<BOOL:${WIN32}>:src/compat_win.c>)
 target_include_directories(aln-true-ultrawide-tests PRIVATE launcher src gpu/shim)

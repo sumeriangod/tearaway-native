@@ -12,7 +12,6 @@
 #include "aln_menu_buttons.h"
 #include "aln_resolution.h"
 #include "boot_image.h"
-#include "controller_prompts.h"
 #include "exit_game.h"
 #include "exit_game_script.h"
 #include "game_files.h"
@@ -25,6 +24,7 @@
 #include "store_shortcut_script.h"
 #include "text_fix.h"
 #include "ultrawide_camera.h"
+#include "ultrawide_layout.h"
 #include "ultrawide_screen.h"
 #include "ultrawide_script.h"
 
@@ -34,7 +34,7 @@ namespace {
 using Bytes = std::vector<uint8_t>;
 using scan::Hex;
 
-constexpr uint32_t kDats = 0x53544144u, kScene = 0x53434E45u, kScript = 0x53435249u, kTexture = 0x54455820u,
+constexpr uint32_t kDats = 0x53544144u, kScene = 0x53434E45u, kScript = 0x53435249u,
                    kLocalization = 0x52415744u;
 constexpr uint32_t kBlockUnit = 64;
 constexpr uint64_t kBlockHeader = 24;
@@ -103,8 +103,7 @@ public:
         DataBlocks("True Ultrawide: menu screen", "aln_ultrawide_menu_screen_install (launcher/ultrawide_screen.cpp)",
                    "aln_menu_screen_pieces (launcher/ultrawide_screen_pieces.c)", MenuScreenRefs());
         DataBlocks("True Ultrawide: menu layout", "aln_ultrawide_layout_install (launcher/ultrawide_layout.cpp)",
-                   "AlnControllerScenePatches \"menu_layout\" (launcher/controller_prompts_data.c)", SceneRefs(true));
-        PromptBlocks();
+                   "kMenuLayouts (launcher/ultrawide_layout.h)", MenuLayoutRefs());
         TextFix();
         return std::move(features_);
     }
@@ -855,38 +854,13 @@ private:
         return refs;
     }
 
-    std::vector<BlockRef> SceneRefs(bool layout) const {
+    std::vector<BlockRef> MenuLayoutRefs() const {
         std::vector<BlockRef> refs;
-        size_t count = 0;
-        const AlnControllerScenePatch* scenes = AlnControllerScenePatches(&count);
-        for (size_t i = 0; scenes && i < count; ++i) {
-            const AlnControllerScenePatch& s = scenes[i];
-            if ((std::strcmp(s.name, "menu_layout") == 0) != layout) {
-                continue;
-            }
-            refs.push_back({s.build, s.name, s.offset, s.original_zsize, s.original_dsize, s.block_units, s.original_crc32,
-                            s.payload_offset, layout ? kScript : kScene, layout ? 0 : kScript});
+        for (const auto& s : kMenuLayouts) {
+            refs.push_back({s.build, "menu_layout", s.offset, s.original_zsize, s.original_dsize, s.block_units,
+                            s.original_crc32, s.payload_offset, kScript, 0});
         }
         return refs;
-    }
-
-    void PromptBlocks() {
-        std::vector<BlockRef> refs = SceneRefs(false);
-        size_t count = 0;
-        const AlnControllerPromptPatch* patches = AlnControllerPromptPatches(&count);
-        for (size_t i = 0; patches && i < count; ++i) {
-            const AlnControllerPromptPatch& p = patches[i];
-            refs.push_back({p.build, p.name, p.offset, p.original_zsize, p.original_dsize, p.block_units, p.original_crc32, 40,
-                            kTexture, 0});
-        }
-        const AlnPromptGlyphAtlas* atlases = AlnPromptGlyphAtlases(&count);
-        for (size_t i = 0; atlases && i < count; ++i) {
-            const AlnPromptGlyphAtlas& a = atlases[i];
-            refs.push_back({a.build, a.name, a.offset, a.original_zsize, a.original_dsize, a.block_units, a.original_crc32, 40,
-                            kTexture, 0});
-        }
-        DataBlocks("Xbox prompts", "aln_controller_prompts_install (launcher/controller_prompts.cpp)",
-                   "launcher/controller_prompts_data.c and controller_prompts_glyphs_data.c", refs);
     }
 
     void TextFix() {

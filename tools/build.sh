@@ -176,7 +176,6 @@ loader=$build_dir/bin/tearaway
 
 # The portable Python suites of tools/test.ps1; they need the project .venv (cryptography, pillow, numpy).
 python_tests=(tests/game_profile_tests.py tests/feature_parity_tests.py tests/cheat_parity_tests.py tests/release_contract_tests.py tests/release_config_tests.py tests/recomplauncher_manifest_tests.py tests/patch_site_tests.py tests/display_aspect_tests.py tests/controller_prompts_static_tests.py tests/prompt_language_tests.py tests/python_bytecode_tests.py tests/tree_snapshot_tests.py)
-prompt_test=tools/prompts/verify_prompts.py
 if ((test)); then
     # Every suite runs even after one fails; a missing dependency fails its suites by name.
     test_dir=$(new_test_temp_directory "$root" aln-test) || die 'Could not create an isolated test directory'
@@ -247,12 +246,11 @@ if ((test)); then
         venv_python=${ALN_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tearaway-native-build}/.venv/bin/python
     fi
     if [[ ! -x $venv_python ]]; then
-        for t in "${python_tests[@]}" "$prompt_test"; do missing "$t" 'the project .venv: python3 -m venv .venv && .venv/bin/pip install cryptography pillow numpy'; done
+        for t in "${python_tests[@]}"; do missing "$t" 'the project .venv: python3 -m venv .venv && .venv/bin/pip install cryptography pillow numpy'; done
     elif ! "$venv_python" -I -B -c 'import cryptography, PIL, numpy'; then
-        for t in "${python_tests[@]}" "$prompt_test"; do missing "$t" 'cryptography, pillow or numpy in .venv'; done
+        for t in "${python_tests[@]}"; do missing "$t" 'cryptography, pillow or numpy in .venv'; done
     else
         for t in "${python_tests[@]}"; do suite "$t" timed_suite_command "$venv_python" -I -B "$root/$t"; done
-        suite "$prompt_test" timed_suite_command "$venv_python" -I -B "$root/$prompt_test" --no-export
     fi
 
     node_ok=0

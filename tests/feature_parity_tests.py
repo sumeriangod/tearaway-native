@@ -13,7 +13,6 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import feature_parity as parity  # noqa: E402
 import game_profiles  # noqa: E402
-import prompt_language_tests  # noqa: E402
 
 failures = []
 STATUSES = (parity.SUPPORTED, parity.DIFFERENT, parity.UNAVAILABLE)
@@ -89,15 +88,12 @@ def check_guest_patches():
     """A supported guest patch names the build in its table; an unsupported one never does."""
     source, builds = cpp_builds()
     tables = {name: table_keys(name) for name in ('src/skip_intro.c', 'src/exit_game.c', 'launcher/exit_game_script.c',
-                                                  'launcher/controller_prompts_data.c',
-                                                  'launcher/controller_prompts_glyphs_data.c', 'launcher/menu_buttons.c',
+                                                  'launcher/menu_buttons.c',
                                                   'src/online_status.c')}
-    prompts, glyphs = read('launcher/controller_prompts_data.c'), read('launcher/controller_prompts_glyphs_data.c')
     for key in keys():
         resolution_name, frame_rate = builds[key]
         sites = resolution_sites(source, resolution_name)
         exit_game = key in tables['src/exit_game.c'] and key in tables['launcher/exit_game_script.c']
-        atlases = re.search(r'(\d+) glyph atlases', parity.PARITY[key]['Xbox prompts'][2])
         evidence = {
             '60 FPS': frame_rate != 'nullptr',
             'Render Resolution': len([s for s in sites if not s[2]]) == 2,
@@ -107,8 +103,6 @@ def check_guest_patches():
             'Skip Intro': key in tables['src/skip_intro.c'],
             'Exit Game: Options': exit_game,
             'Exit Game: Select Campaign': exit_game,
-            'Xbox prompts': prompts.count(f'{{"{key}",') == 9 and atlases is not None and
-                            glyphs.count(f'{{"{key}",') == int(atlases.group(1)),
             'Asian Menu Buttons': key in tables['launcher/menu_buttons.c'],
             'Online status': key in tables['src/online_status.c'],
         }
@@ -145,11 +139,6 @@ def check_semantic_evidence():
               f'{key}: Frame rate without the game\'s timing checked on its executable')
     for key in keys():
         check(builds is not None and f'"{key}"' in builds.group(1), f'{key}: the Exit Game menus are not executed')
-        languages = prompt_language_tests.LANGUAGES.get(key, {})
-        note = parity.PARITY[key]['Xbox prompts in every language'][2]
-        check(note.startswith(f'{len(languages)} languages'), f'{key}: the language note does not count '
-                                                              f'{len(languages)} languages')
-        check(('kr, jp, cn' in note) == ('kr' in languages), f'{key}: the note and the test disagree on kr, jp, cn')
 
     # Asian Menu Buttons: off by default, the build's own answer in the note, and Cross fixed where there is no getter.
     check('{kAsianMenuButtonsKey, "0"}' in read('launcher/settings.cpp'), 'Asian Menu Buttons is not off by default')
@@ -231,7 +220,7 @@ def check_regions():
                       f'{relative} names CUSA04181 without saying it is unsupported: {line.strip()}')
     check('CUSA04181' not in game_profiles.PROFILES, 'CUSA04181 is supported without game data')
     for relative in ('launcher/game_profile.cpp', 'src/skip_intro.c', 'src/exit_game.c', 'launcher/exit_game_script.c',
-                     'launcher/menu_buttons.c', 'launcher/controller_prompts_data.c'):
+                     'launcher/menu_buttons.c', 'launcher/ultrawide_layout.h'):
         check('CUSA04181' not in read(relative), f'{relative} names CUSA04181')
 
 
