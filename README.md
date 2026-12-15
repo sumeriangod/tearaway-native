@@ -6,14 +6,13 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.7
+## What's new in v0.2.8
 
-- **Click the mouse wheel** to switch between drawing and camera control. In camera mode, left-click jumps or confirms. Hold the right button to aim the Guiding Light in either mode.
-- **Auto** switches tutorial prompts between your keyboard and mouse, Xbox and PlayStation as you play. Keyboard prompts follow your bindings.
-- Profile-only autosaves can now skip copying photos and other untouched attachments on Windows. The save format stays the same.
-- Vulkan prepares more of the pipelines needed on AMD and other GPUs with native clipping. On a hard drive, cached pipelines load before gameplay. Windows now gets a performance preference for three rendering threads.
+- Removed unused controller graphics, menu data and status strings inherited from an earlier project.
+- Tearaway's automatic Xbox, PlayStation and keyboard/mouse prompts still use the same controls. No extra software or setup is needed.
+- Existing saves, settings and compatible shader caches carry over. Update to this version if you installed an earlier build.
 
-[Windows v0.2.7 release notes](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.2.8 release notes](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 
