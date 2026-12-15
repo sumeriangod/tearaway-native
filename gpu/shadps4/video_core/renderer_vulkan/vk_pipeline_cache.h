@@ -139,13 +139,17 @@ public:
     /// aln: the same load on low-priority threads while the game runs; the GPU thread takes
     /// the results a few at a time (PumpWarmUp). False when it cannot (zip archive store).
     bool StartBackgroundWarmUp();
+    // Keep using the warm-up pool while the loading screen owns the renderer.
+    bool WaitForStartupWarmUp(const std::function<void(u32, u32)>& progress,
+                              bool catalog_update = false);
     bool PrepareFirstRun(const std::function<void(u32, u32)>& progress);
     void StartOnDemand();
     void Sync();
     void ReportCompilerStats();
 
     bool LoadComputePipeline(Serialization::Archive& ar, bool from_catalog = false);
-    bool LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog = false);
+    bool LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog = false,
+                              std::shared_ptr<GraphicsPipeline>* equivalent = nullptr);
     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage, bool from_catalog);
 
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
@@ -262,7 +266,8 @@ private:
     u64 prepared_hits = 0, prepared_misses = 0;
     const PreparedDraw* used_prepared = nullptr;
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
-    tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
+    // Two native-clip catalog slots may own one identical pipeline. Both keys stay live.
+    tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<GraphicsPipeline>> graphics_pipelines;
     PipelineSelection sel{}; ///< GPU thread selection state
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start

@@ -42,6 +42,13 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
 static int overlay_captures; /* the Options menu open, or closing while it still holds the game's input */
 static int options_shortcut=ALN_OPTIONS_SHORTCUT_DEFAULT;
 int alngpu_overlay_captures_input(void) { return overlay_captures; }
+static uint8_t camera_x=128, camera_y=128;
+static bool camera_left;
+int alngpu_camera_mouse(uint8_t *x, uint8_t *y) {
+    *x=camera_x;
+    *y=camera_y;
+    return camera_left;
+}
 static bool mouse_held;
 static float mouse_yaw=24.0f, mouse_pitch=11.0f;
 int alngpu_guiding_mouse(float *yaw, float *pitch) {
@@ -253,6 +260,33 @@ static TouchSample read_touch(int32_t handle) {
     memcpy(&sample.x,data+60,2);
     memcpy(&sample.y,data+62,2);
     return sample;
+}
+
+static void camera_mouse_tests(Virtual v, int32_t p1, int32_t p2) {
+    camera_x=219;
+    camera_y=48;
+    camera_left=true;
+    TouchSample sample=read_touch(p1);
+    CHECK(sample.rx==219 && sample.ry==48 && sample.count==0 && sample.buttons==BTN_CROSS);
+    CHECK(sticks(p2).rx==128 && sticks(p2).ry==128 && !buttons(p2,NULL));
+    camera_left=false;
+    left_stick(v,-32768,32767);
+    CHECK(same_sticks(sticks(p1),(Sticks){0,255,219,48}));
+    left_stick(v,0,0);
+    right_stick(v,-32768,0);
+    CHECK(same_sticks(sticks(p1),(Sticks){128,128,0,128}));
+    right_stick(v,0,0);
+    press(v,SDL_GAMEPAD_BUTTON_BACK,true);
+    sample=read_touch(p1);
+    CHECK(sample.count==1 && sample.rx==128 && sample.ry==128 && (sample.buttons & BTN_TOUCHPAD));
+    press(v,SDL_GAMEPAD_BUTTON_BACK,false);
+    overlay_captures=1;
+    CHECK(sticks(p1).rx==128 && sticks(p1).ry==128);
+    overlay_captures=0;
+    CHECK(sticks(p1).rx==128); /* first read after the overlay */
+    CHECK(sticks(p1).rx==219);
+    camera_x=camera_y=128;
+    CHECK(same_sticks(sticks(p1),(Sticks){128,128,128,128}));
 }
 
 static void swipe_tests(Virtual v, int32_t handle, SDL_GamepadButton touch_button) {
@@ -1292,6 +1326,7 @@ int main(int argc, char **argv) {
             press(devices[n],SDL_GAMEPAD_BUTTON_SOUTH,false);
         }
     }
+    camera_mouse_tests(a,p1,p2);
     guiding_mouse_tests(p1,p2);
     options_shortcut_tests(a,p1,b,p2);
     swipe_tests(a,p1,SDL_GAMEPAD_BUTTON_BACK);
@@ -1389,10 +1424,33 @@ int main(int argc, char **argv) {
 
     /* Swapping player 1's controller updates the prompt family while other players keep their slots. */
     CHECK(!runtime_pad_player_one_xbox());
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_PLAYSTATION);
+    runtime_pad_prompt_keyboard(SDL_SCANCODE_F2);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_PLAYSTATION);
+    runtime_pad_prompt_keyboard(SDL_SCANCODE_W);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD);
+    runtime_pad_prompt_controller(c2.id);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD);
+    runtime_pad_prompt_controller(a.id);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_PLAYSTATION);
     CHECK(SDL_DetachVirtualJoystick(a.id));
     const Virtual xbox=attach_device("Xbox 360 Controller",0x045e,0x028e,false,false);
     buttons(p1,NULL);
     CHECK(runtime_pad_player_one_xbox());
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_XBOX);
+    runtime_pad_prompt_mouse();
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD);
+    runtime_pad_prompt_camera(1);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA);
+    runtime_pad_prompt_controller(a.id);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA);
+    runtime_pad_prompt_controller(xbox.id);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_XBOX);
+    runtime_pad_prompt_keyboard(SDL_SCANCODE_TAB);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA);
+    runtime_pad_prompt_camera(0);
+    runtime_pad_prompt_controller(xbox.id);
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_XBOX);
     /* Bounce on successive drums while running diagonally. Each RB press is a
      * touchpad click, with no R1 press and no change to the movement axes. */
     left_stick(xbox,24000,-24000);
@@ -1416,6 +1474,7 @@ int main(int argc, char **argv) {
     CHECK(SDL_DetachVirtualJoystick(xbox.id));
     buttons(p1,NULL);
     CHECK(!runtime_pad_player_one_xbox());
+    CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_KEYBOARD);
     SDL_CloseJoystick(xbox.joystick);
 
     const Virtual gyro=attach_device("Virtual gyro",0x054c,0x09cc,false,true);

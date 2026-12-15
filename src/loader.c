@@ -952,7 +952,7 @@ int main(int argc, char **argv) {
         if (clock_supported) features|=ALN_GPU_FEATURE_TEARAWAY_FRAME_CLOCK;
         AlnGpuConfig gpu={title,serial,user_dir,settings_file,(uint32_t)sdk,attributes,1920,1080,features,
                           render_target.width,render_target.height,known_build ? game_build.version : "",app0,
-                          aspect_ratio->key,render_resolution->key,guest_vblank_hz};
+                          aspect_ratio->key,render_resolution->key,guest_vblank_hz,aln_game_language_locale(game_language)};
         aln_startup_phase("graphics initialization");
         gpu_enabled=1; /* page tracking starts while the rasterizer registers guest memory */
         if (alngpu_init(&gpu)) fail("GPU initialization failed");

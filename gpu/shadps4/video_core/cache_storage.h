@@ -63,10 +63,13 @@ public:
     /// aln: blobs are sealed files written beside and renamed into place, so other threads
     /// may read them while the IO thread saves (the zip archive cannot).
     [[nodiscard]] bool ConcurrentReads() const;
+    [[nodiscard]] bool HasSeekPenalty(bool use_driver_binaries) const;
     /// aln: number of blobs ForEachBlob visits (the loading screen's total).
     size_t CountBlobs(BlobType type);
     /// aln: blob names for `type` from a single directory or archive scan.
     std::vector<std::string> ListBlobs(BlobType type);
+    /// One directory scan for the unpacked first-run store. Ignore profile and temporary files.
+    std::vector<std::string> ListPreparedFiles() const;
 
     /// aln: a stored entry that cannot be used (failed its seal or its format). One warning, the rest counted.
     void ReportCorrupt(std::string_view what);

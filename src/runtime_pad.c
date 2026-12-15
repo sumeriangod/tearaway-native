@@ -68,6 +68,8 @@ _Static_assert(sizeof(ControllerInfo)==28,"OrbisPadControllerInformation layout"
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool player_one_xbox;
+static atomic_uint player_one_id;
+static atomic_bool using_keys, mouse_camera;
 static int initialized, sdl_ready;
 static char keys_file[4200];
 static size_t reads;
@@ -112,6 +114,24 @@ static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
 
 int runtime_pad_player_one_xbox(void) {
     return atomic_load_explicit(&player_one_xbox, memory_order_relaxed);
+}
+
+void runtime_pad_prompt_controller(uint32_t joystick_id) {
+    if (joystick_id && joystick_id==atomic_load(&player_one_id)) atomic_store(&using_keys,false);
+}
+
+void runtime_pad_prompt_mouse(void) {
+    atomic_store_explicit(&using_keys,true,memory_order_relaxed);
+}
+
+void runtime_pad_prompt_camera(int enabled) {
+    atomic_store(&mouse_camera,enabled!=0);
+}
+
+TearawayPadPromptStyle runtime_pad_auto_prompts(void) {
+    if (atomic_load(&using_keys) || !atomic_load(&player_one_id))
+        return atomic_load(&mouse_camera) ? TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA : TEARAWAY_PAD_PROMPTS_KEYBOARD;
+    return runtime_pad_player_one_xbox() ? TEARAWAY_PAD_PROMPTS_XBOX : TEARAWAY_PAD_PROMPTS_PLAYSTATION;
 }
 
 static void (*diag_sink)(const char *line);
@@ -301,7 +321,10 @@ static void refresh_gamepads(void) {
         printf("Runtime: gamepad %d disconnected\n",i+1);
         SDL_CloseGamepad(slots[i].gamepad);
         slots[i].gamepad=NULL;
-        if (i==0) atomic_store_explicit(&player_one_xbox, false, memory_order_relaxed);
+        if (i==0) {
+            atomic_store(&player_one_id,0);
+            atomic_store_explicit(&player_one_xbox, false, memory_order_relaxed);
+        }
         slots[i].swipe=(StickSwipe){0};
         slots[i].draw=(StickDraw){0};
         slots[i].options_shortcut=(AlnShortcutLatch){0};
@@ -326,7 +349,10 @@ static void refresh_gamepads(void) {
         slots[slot].gamepad=g;
         const SDL_GamepadType type=SDL_GetGamepadType(g);
         slots[slot].xbox=type==SDL_GAMEPAD_TYPE_XBOX360 || type==SDL_GAMEPAD_TYPE_XBOXONE;
-        if (slot==0) atomic_store_explicit(&player_one_xbox,slots[slot].xbox,memory_order_relaxed);
+        if (slot==0) {
+            atomic_store_explicit(&player_one_xbox,slots[slot].xbox,memory_order_relaxed);
+            atomic_store(&player_one_id,ids[j]);
+        }
         /* SDL reports only the sensors that are enabled. */
         const bool gyro=SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
         if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true);
@@ -369,8 +395,7 @@ static ButtonMap pad_map={{
     {SDL_GAMEPAD_BUTTON_DPAD_LEFT,BTN_LEFT}, {SDL_GAMEPAD_BUTTON_DPAD_RIGHT,BTN_RIGHT},
 },15};
 static ButtonMap xbox_map, key_map;
-static AlnKeyMap keys;
-void runtime_pad_set_settings(const char *settings_file) { snprintf(keys_file,sizeof(keys_file),"%s",settings_file ? settings_file : ""); }
+static AlnKeyMap keys, prompt_keys;
 
 static const struct { AlnKeyAction action; uint32_t ps; } key_buttons[]={
     {ALN_KEY_CROSS,BTN_CROSS}, {ALN_KEY_CIRCLE,BTN_CIRCLE}, {ALN_KEY_SQUARE,BTN_SQUARE}, {ALN_KEY_TRIANGLE,BTN_TRIANGLE},
@@ -438,8 +463,32 @@ static void load_button_maps(void) {
     apply_button_map(&xbox_map,"touchpad=rightshoulder,r1=back",false);
     apply_button_map(&xbox_map,getenv("ALN_PAD_MAP"),false);
     const int pad=apply_button_map(&pad_map,getenv("ALN_PAD_MAP"),false);
-    const int keys=apply_button_map(&key_map,getenv("ALN_KEY_MAP"),true);
-    if (pad || keys) printf("Runtime: pad map: %d gamepad and %d keyboard buttons remapped\n",pad,keys);
+    const int changes=apply_button_map(&key_map,getenv("ALN_KEY_MAP"),true);
+    if (pad || changes) printf("Runtime: pad map: %d gamepad and %d keyboard buttons remapped\n",pad,changes);
+    prompt_keys=keys;
+    for (size_t i=0;i<key_map.count;++i) {
+        const ButtonSource source=key_map.entries[i];
+        if (source.ps==BTN_TOUCHPAD) prompt_keys.scancode[ALN_KEY_TOUCHPAD_LEFT]=source.source;
+        for (size_t j=0;j<sizeof(key_buttons)/sizeof(*key_buttons);++j)
+            if (source.ps==key_buttons[j].ps) prompt_keys.scancode[key_buttons[j].action]=source.source;
+    }
+}
+
+void runtime_pad_set_settings(const char *settings_file) {
+    snprintf(keys_file,sizeof(keys_file),"%s",settings_file ? settings_file : "");
+    load_button_maps(); /* Publish immutable bindings before the window and game threads start. */
+}
+
+const AlnKeyMap *runtime_pad_prompt_bindings(void) { return &prompt_keys; }
+
+void runtime_pad_prompt_keyboard(int scancode) {
+    if (scancode<=SDL_SCANCODE_UNKNOWN) return;
+    for (int i=0;i<ALN_KEY_FIRST_HOTKEY;++i) {
+        if (prompt_keys.scancode[i]==scancode || (i==ALN_KEY_TOUCHPAD_LEFT && keys.scancode[i]==scancode)) {
+            atomic_store(&using_keys,true);
+            return;
+        }
+    }
 }
 
 static uint32_t gamepad_buttons(int slot, uint32_t hidden) {
@@ -525,6 +574,16 @@ static void sample_host(int slot, PadData *d) {
             if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
         } else if (!slots[slot].hold_after_capture && !sample_stick_draw(&slots[slot].draw,&slots[slot].swipe,d)) {
             sample_stick_swipe(&slots[slot].swipe,d);
+        }
+    }
+    if (slot==0 && !slots[slot].hold_after_capture) {
+        uint8_t x, y;
+        if (alngpu_camera_mouse(&x,&y)) d->buttons|=BTN_CROSS;
+        /* Physical stick gestures take priority, and the keyboard can still override either axis. */
+        if (d->right_x==128 && d->right_y==128 && !d->touch_count &&
+            !slots[slot].draw.engaged && slots[slot].swipe.phase==SWIPE_READY) {
+            d->right_x=x;
+            d->right_y=y;
         }
     }
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick

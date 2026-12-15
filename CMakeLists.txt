@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(tearaway_unfolded VERSION 0.2.6 LANGUAGES C CXX)
+project(tearaway_unfolded VERSION 0.2.7 LANGUAGES C CXX)
 set(ALN_PORT_VERSION "${PROJECT_VERSION}")
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -140,6 +140,7 @@ set(ALN_RUNTIME_SOURCES
     src/tearaway_frame_clock.c
     src/tearaway_photo.c
     src/tearaway_pad_prompts.c
+    src/tearaway_key_glyphs.c
     src/video_side_fill.c)
 # The built-in system fonts are assembled into runtime_font.c (.incbin): rebuild it when a font changes.
 set(ALN_NOTO_SANS ${CMAKE_SOURCE_DIR}/third_party/fonts/NotoSans-Regular.ttf)

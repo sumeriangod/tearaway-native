@@ -11,6 +11,7 @@
 #include <shared_mutex>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <fstream>
 #include <map>
 #include "common/elf_info.h"
@@ -195,6 +196,34 @@ std::string HexKey(const PipelineBinaryCache::Key& key) {
         name += fmt::format("{:02x}", byte);
     }
     return name;
+}
+
+// Check the index against a single directory listing. Opening every binary here
+// would duplicate the workers' reads on every healthy startup. The workers still
+// validate each binary's header, driver identity and checksum before using it.
+bool HaveIndexedBinaries() {
+    const size_t indexed = g_binary_index.Size();
+    if (!indexed) {
+        return false;
+    }
+    std::unordered_set<std::string> present;
+    present.reserve(indexed);
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(Storage::PipelineBinaryDirectory(), error), end;
+         !error && it != end; it.increment(error)) {
+        if (it->path().extension() != ".bin" || !it->is_regular_file(error) ||
+            it->file_size(error) < sizeof(u64) || error) {
+            continue;
+        }
+        auto name = it->path().stem().string();
+        if (name.starts_with("c_")) {
+            name.erase(0, 2);
+        }
+        present.emplace(std::move(name));
+    }
+    return !error && g_binary_index.HasAllBinaries([&](const auto& key) {
+        return present.contains(HexKey(key));
+    });
 }
 
 std::optional<std::vector<PipelineBinaryCache::Binary>> LoadLegacyBinary(
@@ -551,11 +580,19 @@ std::string ComputeBlobName(u64 value) {
     return fmt::format("c_{:#018x}", value);
 }
 
-PipelineCachePolicy::StoreIdentity CurrentStore() {
+PipelineCachePolicy::StoreIdentity CurrentStore(const Shader::Profile& profile) {
     const auto& game = Common::ElfInfo::Instance();
-    // Rebuild 1.00 caches written before its depth-of-field shaders were corrected.
-    const auto cache_version = IsTearawayTitle(game.GameSerial()) && game.AppVer() == "1.00"
-                                   ? "1.00-depth-of-field" : game.AppVer();
+    std::string cache_version{game.AppVer()};
+    if (IsTearawayTitle(game.GameSerial())) {
+        if (cache_version == "1.00") {
+            cache_version += "-depth-of-field";
+        }
+        // Old native stores pair emulated fragment inputs with native vertex outputs.
+        // Keep them out of background warm-up. NVIDIA retains its existing identity.
+        if (!profile.needs_clip_distance_emulation) {
+            cache_version += "-native-clip";
+        }
+    }
     return PipelineCachePolicy::CurrentStoreIdentity(
         game.GameSerial(), cache_version, Serialization::ShaderBinaryVersion,
         Serialization::ShaderMetaVersion, Serialization::PipelineKeyVersion,
@@ -735,7 +772,8 @@ static std::vector<u32> LoadShaderSpirv(const Shader::Info& info,
 }
 
 RecipeSlot CheckRecipeSlot(u64 program_hash, size_t permutation, std::span<const u8> expected_spec,
-                           const Shader::Profile& profile, Shader::Info& cached_info) {
+                           const Shader::Profile& profile, Shader::Info& cached_info,
+                           std::vector<u32>& cached_code) {
     std::vector<u8> bytes;
     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
                                        fmt::format("{:#018x}", HashCombine(program_hash, permutation)),
@@ -762,9 +800,8 @@ RecipeSlot CheckRecipeSlot(u64 program_hash, size_t permutation, std::span<const
     if (!std::ranges::equal(expected_spec, stored_spec.TakeOff())) {
         return RecipeSlot::Occupied;
     }
-    return LoadShaderSpirv(cached_info, spec.runtime_info, permutation, profile).empty()
-               ? RecipeSlot::Empty
-               : RecipeSlot::Matches;
+    cached_code = LoadShaderSpirv(cached_info, spec.runtime_info, permutation, profile);
+    return cached_code.empty() ? RecipeSlot::Empty : RecipeSlot::Matches;
 }
 
 void ComputePipelineKey::Serialize(Serialization::Archive& ar) const {
@@ -873,7 +910,8 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
     return true;
 }
 
-bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog) {
+bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog,
+                                         std::shared_ptr<GraphicsPipeline>* equivalent) {
     SCOPE_EXIT {
         sel.infos.fill(nullptr);
         sel.modules.fill(nullptr);
@@ -905,9 +943,14 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_c
         }
     }
 
-    std::unique_ptr<GraphicsPipeline> pipeline;
+    // Always restore each original module slot above, even when the Vulkan object
+    // is already available. Draw-time selection is allowed to return either slot.
+    if (equivalent && *equivalent) {
+        return graphics_pipelines.try_emplace(sel.graphics_key, *equivalent).second;
+    }
+    std::shared_ptr<GraphicsPipeline> pipeline;
     try {
-        pipeline = std::make_unique<GraphicsPipeline>(
+        pipeline = std::make_shared<GraphicsPipeline>(
             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true, sel.spv_hashes);
     } catch (const PipelineCreationFailed& error) {
@@ -916,9 +959,12 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_c
         return false;
     }
 
-    const bool is_new =
-        graphics_pipelines.try_emplace(sel.graphics_key, std::move(pipeline)).second;
+    const auto [it, is_new] =
+        graphics_pipelines.try_emplace(sel.graphics_key, std::move(pipeline));
     ASSERT(is_new);
+    if (equivalent) {
+        *equivalent = it->second;
+    }
     return true;
 }
 
@@ -1065,19 +1111,20 @@ bool PipelineCache::TryLoadPermutationFromDisk(Program& program, u64 pgm_hash,
         spec.info = &program.info;
         {
             std::unique_lock lk{programs_mutex};
-            if (perm_idx < program.modules.size() && program.modules[perm_idx].module) {
+            if (loaded_idx < program.modules.size() && program.modules[loaded_idx].module) {
                 instance.GetDevice().destroyShaderModule(module);
                 return false;
             }
-            program.InsertPermut(module, std::move(spec), perm_idx, spv_hash);
+            // A background restore can leave holes below modules.size(). Persisted
+            // pipeline keys must point at the slot that owns the metadata and SPIR-V.
+            program.InsertPermut(module, std::move(spec), loaded_idx, spv_hash);
         }
         on_demand_shader_restores.fetch_add(1, std::memory_order_relaxed);
         Common::GpuTrace::NoteShaderRestored();
         return true;
     };
-    // A draw order that differs from the one that wrote the store can leave the same specialization in another slot.
-    // Reusing it there avoids translating and compiling the shader again; the pipeline key still uses this run's slot.
-    // The slot the old code would have loaded is tried first, so the common case reads one blob.
+    // Try the next slot first for sequential loads. FindPermutation rescans the
+    // modules after a successful restore, including earlier or later slots.
     if (try_slot(perm_idx)) {
         return true;
     }
@@ -1093,7 +1140,7 @@ void PipelineCache::LoadBinaryIndex() {
     using namespace PipelineCachePolicy;
     const auto global = BinaryKey(instance.GetPipelineBinaryGlobalKey());
     const u64 profile_hash = XXH3_64bits(&profile, sizeof(profile));
-    const auto id = MakeBinaryIndexIdentity(CurrentStore(), CurrentGpu(instance), profile_hash,
+    const auto id = MakeBinaryIndexIdentity(CurrentStore(profile), CurrentGpu(instance), profile_hash,
                                             global);
     if (!cache_reusable || global.empty()) {
         g_binary_index.Reset(id);
@@ -1125,7 +1172,7 @@ bool PipelineCache::CheckCacheProfile() {
     std::vector<u8> profile_data, identity_data;
     db.Load(Storage::BlobType::ShaderProfile, "profile", profile_data);
     db.Load(Storage::BlobType::ShaderProfile, "identity", identity_data);
-    const auto current = CurrentStore();
+    const auto current = CurrentStore(profile);
     const auto verdict = CheckStore(identity_data, current);
     bool profile_match = false;
     if (profile_data.size() == sizeof(Shader::Profile)) {
@@ -1286,6 +1333,70 @@ static std::string RemapCatalogPipeline(Serialization::Archive& archive, bool is
     return GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(key));
 }
 
+namespace {
+constexpr size_t CatalogHeader = 2 * sizeof(u32);
+
+struct NativePipeline {
+    std::vector<u8> record;
+    std::shared_ptr<GraphicsPipeline> ready;
+    bool ambiguous{};
+};
+using NativePipelines = std::unordered_map<GraphicsPipelineKey, NativePipeline>;
+constexpr char PreparedFiles[] = "shader_preparation_files";
+
+bool CatalogFilesPresent(Storage::DataBase& db, const ShaderRecipes::Catalog& catalog,
+                         bool allow_legacy) {
+    std::vector<u8> bytes;
+    db.Load(Storage::BlobType::ShaderProfile, PreparedFiles, bytes);
+    std::vector<std::string> expected;
+    if (bytes.empty() && !allow_legacy) {
+        return false;
+    }
+    if (!bytes.empty()) {
+        try {
+            Serialization::Archive archive{std::move(bytes)};
+            Serialization::Reader{archive}.Read(expected);
+            if (expected.empty() || !archive.IsEoS()) {
+                throw Serialization::CorruptData{};
+            }
+        } catch (const Serialization::CorruptData&) {
+            db.ReportCorrupt("shader preparation inventory");
+            return false;
+        }
+    }
+    return PipelineCachePolicy::CoversCatalog(db.ListPreparedFiles(), expected,
+                                               catalog.shaders.size(), catalog.pipelines.size());
+}
+
+// Only a comparison copy gets the lowest equivalent fragment slot. The original
+// key and its backing file are kept even when the object can be shared.
+NativePipeline* MatchNativePipeline(const ShaderRecipes::StageSlots& fragments,
+                                    const std::vector<u8>& record, NativePipelines& groups) {
+    if (fragments.empty()) {
+        return nullptr;
+    }
+    GraphicsPipelineKey key;
+    std::memcpy(&key, record.data() + CatalogHeader, sizeof(key)); // validated by RemapCatalogPipeline
+    auto& fragment = key.stage_hashes[u32(Shader::SwStage::Fragment)];
+    const auto found = fragments.find(fragment);
+    if (found == fragments.end()) {
+        return nullptr;
+    }
+    fragment = found->second;
+    auto normalized = record;
+    std::memcpy(normalized.data() + CatalogHeader, &key, sizeof(key));
+    auto& group = groups[key];
+    if (group.record.empty()) {
+        group.record = std::move(normalized);
+    } else if (group.record != normalized) {
+        // Even a difference in auxiliary vertex input or tessellation state
+        // disqualifies this key from further reuse and automatic expansion.
+        group.ambiguous = true;
+    }
+    return group.ambiguous ? nullptr : &group;
+}
+} // namespace
+
 bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progress) {
     const auto& game = Common::ElfInfo::Instance();
     auto& db = Storage::DataBase::Instance();
@@ -1313,7 +1424,7 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
         db.Load(Storage::BlobType::ShaderProfile, pending_name, pending);
         db.Load(Storage::BlobType::ShaderProfile, catalog_name, prepared_catalog);
         if (pending.empty() && prepared_catalog == catalog_id &&
-            db.CountBlobs(Storage::BlobType::PipelineKey) != 0) {
+            CatalogFilesPresent(db, *catalog, profile.needs_clip_distance_emulation)) {
             return false;
         }
     }
@@ -1333,51 +1444,92 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     const auto slots = ShaderRecipes::MaterializeShaders(*catalog, pools, profile, reusable, advance);
     u32 reused = 0;
     u32 built = 0;
+    u32 shared = 0, additional = 0;
+    NativePipelines groups;
     const bool shader_writes_finished = db.WaitForWrites();
     if (shader_writes_finished) {
         cache_reusable = true;
+        const auto already_stored = [&](const std::string& name) {
+            std::vector<u8> stored;
+            if (reusable) {
+                db.Load(Storage::BlobType::PipelineKey, name, stored);
+            }
+            return !stored.empty();
+        };
         for (auto& bytes : catalog->pipelines) {
-            if (PipelineCachePolicy::Unseal(bytes)) {
+            SCOPE_EXIT { advance(); };
+            if (!PipelineCachePolicy::Unseal(bytes)) {
+                continue;
+            }
+            try {
                 Serialization::Archive archive{std::move(bytes)};
                 Serialization::Reader read{archive};
-                try {
-                    u32 version{}, is_compute{};
-                    read.Read(version);
-                    read.Read(is_compute);
-                    if (version == Serialization::PipelineKeyVersion && is_compute <= 1) {
-                        auto name = RemapCatalogPipeline(archive, is_compute != 0, slots);
-                        if (!name.empty()) {
-                            std::vector<u8> stored;
-                            if (reusable) {
-                                db.Load(Storage::BlobType::PipelineKey, name, stored);
-                            }
-                            if (!stored.empty()) {
-                                ++reused;
-                            } else {
-                                Serialization::Archive mapped{archive.TakeOff()};
-                                mapped.Advance(sizeof(version) + sizeof(is_compute));
-                                const bool success = is_compute ? LoadComputePipeline(mapped, true)
-                                                                : LoadGraphicsPipeline(mapped, true);
-                                if (success) {
-                                    built += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
-                                }
-                            }
-                        }
-                    }
-                } catch (const Serialization::CorruptData&) {
-                    db.ReportCorrupt("shader catalog pipeline");
+                u32 version{}, is_compute{};
+                read.Read(version);
+                read.Read(is_compute);
+                if (version != Serialization::PipelineKeyVersion || is_compute > 1) {
+                    continue;
                 }
+                const auto name = RemapCatalogPipeline(archive, is_compute != 0, slots);
+                if (name.empty()) {
+                    continue;
+                }
+                auto record = archive.TakeOff();
+                auto* group = is_compute ? nullptr :
+                    MatchNativePipeline(catalog->native_fragments, record, groups);
+                if (already_stored(name)) {
+                    ++reused;
+                    continue;
+                }
+                Serialization::Archive mapped{std::move(record)};
+                mapped.Advance(CatalogHeader);
+                const bool sharing = group && group->ready;
+                const bool success = is_compute ? LoadComputePipeline(mapped, true) :
+                    LoadGraphicsPipeline(mapped, true, group ? &group->ready : nullptr);
+                if (success) {
+                    shared += sharing;
+                    built += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
+                }
+            } catch (const Serialization::CorruptData&) {
+                db.ReportCorrupt("shader catalog pipeline");
             }
-            advance();
+        }
+        // Native draws can select the first identical slot with a graphics state
+        // recorded only for a later one. Preload that combination as well.
+        for (auto& [key, group] : groups) {
+            if (group.ambiguous || graphics_pipelines.contains(key)) {
+                continue;
+            }
+            const auto name = GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(key));
+            if (already_stored(name)) {
+                continue;
+            }
+            try {
+                Serialization::Archive mapped{std::move(group.record)};
+                mapped.Advance(CatalogHeader);
+                if (LoadGraphicsPipeline(mapped, true, &group.ready)) {
+                    additional += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
+                }
+            } catch (const Serialization::CorruptData&) {
+                db.ReportCorrupt("native catalog pipeline");
+            }
         }
     } else {
         LOG_WARNING(Render_Vulkan, "Shader preparation: cache writes are still pending");
     }
     db.FinishPreload();
     FlushFastStartMetadata();
-    if (shader_writes_finished && db.WaitForWrites() &&
-        db.Save(Storage::BlobType::ShaderProfile, catalog_name, std::move(catalog_id))) {
-        db.Remove(Storage::BlobType::ShaderProfile, pending_name);
+    if (shader_writes_finished && slots.size() == num_shaders && built + reused == num_pipelines &&
+        db.WaitForWrites()) {
+        const auto files = db.ListPreparedFiles();
+        Serialization::Archive inventory;
+        Serialization::Writer{inventory}.Write(files);
+        if (PipelineCachePolicy::CoversCatalog(files, {}, num_shaders, num_pipelines + additional) &&
+            db.Save(Storage::BlobType::ShaderProfile, PreparedFiles, inventory.TakeOff()) &&
+            db.Save(Storage::BlobType::ShaderProfile, catalog_name, std::move(catalog_id)) &&
+            db.WaitForWrites()) {
+            db.Remove(Storage::BlobType::ShaderProfile, pending_name);
+        }
     }
     std::printf("Shader preparation: %u/%u variants and %u/%u pipelines ready in %.2f s\n",
                 u32(slots.size()), num_shaders, built + reused, num_pipelines,
@@ -1386,9 +1538,14 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
         std::printf("Shader preparation: catalog update, %u existing pipelines reused, %u added\n",
                     reused, built);
     }
+    if (!groups.empty()) {
+        std::printf("Shader preparation: native clipping, %u duplicate builds reused, "
+                    "%u additional pipeline keys prepared\n", shared, additional);
+    }
     ReportPipelineBinaryCache();
-    if (reusable) {
-        StartBackgroundWarmUp();
+    if (reusable && StartBackgroundWarmUp()) {
+        // A merge skipped the existing keys. Publish them before the first draw too.
+        WaitForStartupWarmUp(progress, true);
     }
     return true;
 }
@@ -1402,7 +1559,7 @@ void PipelineCache::StartOnDemand() {
 void PipelineCache::NoteStartupPipeline(std::string_view blob_name) {
     if (startup_order.Record(blob_name) && startup_order.Full() &&
         Storage::DataBase::Instance().IsOpened()) {
-        if (auto snapshot = startup_order.TakeSnapshot(CurrentStore())) {
+        if (auto snapshot = startup_order.TakeSnapshot(CurrentStore(profile))) {
             Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "startup_order",
                                                std::move(*snapshot));
         }
@@ -1417,7 +1574,7 @@ void PipelineCache::FlushFastStartMetadata() {
     if (auto index_bytes = g_binary_index.TakeDirtySnapshot()) {
         db.Save(Storage::BlobType::ShaderProfile, "binary_index", std::move(*index_bytes));
     }
-    if (auto order_bytes = startup_order.TakeSnapshot(CurrentStore())) {
+    if (auto order_bytes = startup_order.TakeSnapshot(CurrentStore(profile))) {
         db.Save(Storage::BlobType::ShaderProfile, "startup_order", std::move(*order_bytes));
     }
 }
@@ -1456,7 +1613,7 @@ struct PipelineCache::BackgroundWarmup {
         GraphicsPipelineKey graphics_key{};
         ComputePipelineKey compute_key{};
         std::array<std::shared_ptr<WarmStage>, MaxShaderStages> stages{};
-        std::unique_ptr<GraphicsPipeline> graphics;
+        std::shared_ptr<GraphicsPipeline> graphics;
         std::unique_ptr<ComputePipeline> compute;
     };
 
@@ -1473,6 +1630,8 @@ struct PipelineCache::BackgroundWarmup {
     u64 pump_ns = 0, pump_max_ns = 0, pump_gap_max_ns = 0;
     u32 batches = 0;
     bool finished = false;
+    bool seek_penalty = false;
+    bool incomplete_binaries = false;
     u32 loaded = 0, startup_loaded = 0, threads = 0;
     std::chrono::steady_clock::time_point started, last_batch;
     std::chrono::steady_clock::time_point last_pump{}, last_report{};
@@ -1504,7 +1663,7 @@ bool PipelineCache::StartBackgroundWarmUp() {
         std::vector<u8> order_bytes;
         Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, "startup_order",
                                            order_bytes);
-        const auto status = PipelineCachePolicy::DecodeStartupOrder(order_bytes, CurrentStore(),
+        const auto status = PipelineCachePolicy::DecodeStartupOrder(order_bytes, CurrentStore(profile),
                                                                     saved_startup_order);
         if (status == PipelineCachePolicy::IndexLoadStatus::Corrupt ||
             status == PipelineCachePolicy::IndexLoadStatus::Incompatible) {
@@ -1515,6 +1674,19 @@ bool PipelineCache::StartBackgroundWarmUp() {
     }
     background = new BackgroundWarmup;
     auto& warm = *background;
+    if (IsTearawayTitle(Common::ElfInfo::Instance().GameSerial())) {
+        const bool binaries = instance.GetPipelineBinaryGlobalKey().keySize != 0;
+        warm.seek_penalty = Storage::DataBase::Instance().HasSeekPenalty(binaries);
+        // Only scan the index if it can change the decision, before workers start writing.
+        warm.incomplete_binaries = !warm.seek_penalty && binaries && !HaveIndexedBinaries();
+    }
+    // A resumed preparation may already have published part of the store.
+    for (const auto& [key, pipeline] : graphics_pipelines) {
+        warm.game_graphics.Mark(key);
+    }
+    for (const auto& [key, pipeline] : compute_pipelines) {
+        warm.game_compute.Mark(key);
+    }
     warm.started = std::chrono::steady_clock::now();
     warm.threads = WarmupThreadCount(std::max(1u, std::thread::hardware_concurrency()));
     warm.pool = std::make_unique<WarmupPool>(
@@ -1578,8 +1750,52 @@ bool PipelineCache::StartBackgroundWarmUp() {
         }
         return true;
     });
-    std::printf("Pipeline warm-up: loading in the background (%u threads, %zu startup-priority)\n",
+    std::printf("Pipeline warm-up: loading (%u threads, %zu startup-priority)\n",
                 warm.threads, startup_hint);
+    return true;
+}
+
+bool PipelineCache::WaitForStartupWarmUp(const std::function<void(u32, u32)>& progress,
+                                         bool catalog_update) {
+    using namespace std::chrono_literals;
+    if (!background) {
+        return false;
+    }
+    auto& warm = *background;
+    const auto* reason = PipelineCachePolicy::StartupWaitReason(
+        catalog_update, warm.seek_penalty, warm.incomplete_binaries);
+    if (!reason) {
+        std::printf("Pipeline startup: continuing warm-up in background\n");
+        return false;
+    }
+    std::printf("Pipeline startup: %s, finishing warm-up before gameplay\n", reason);
+    auto next_report = warm.started;
+    auto deadline = warm.started + 300s;
+    u32 last_done = 0;
+    while (!warm.finished) {
+        // Only this thread can publish worker results. Waiting for the pool alone
+        // would leave the shaders unavailable until the game starts drawing.
+        PumpWarmUp();
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_report || warm.finished) {
+            const u32 total = warm.total.load();
+            const u32 done = warm.done.load() + warm.pool->failed.load();
+            // A large HDD cache may legitimately take over five minutes. Only time out a stall.
+            if (warm.seek_penalty && done > last_done) {
+                last_done = done;
+                deadline = now + 300s;
+            }
+            progress(std::min(done, total), total);
+            next_report = now + 250ms;
+        }
+        if (!warm.finished && now >= deadline) {
+            std::printf("Pipeline startup: time limit reached, continuing warm-up in background\n");
+            break;
+        }
+        if (!warm.finished) {
+            std::this_thread::sleep_for(4ms);
+        }
+    }
     return true;
 }
 
@@ -1717,7 +1933,7 @@ bool PipelineCache::ReadWarmEntry(BackgroundWarmup& warm,
                     instance, scheduler, desc_heap, profile, *pipeline_cache, compute_key,
                     *infos[0], modules[0], compute_data, true, spv_hashes[0]);
             } else {
-                built.graphics = std::make_unique<GraphicsPipeline>(
+                built.graphics = std::make_shared<GraphicsPipeline>(
                     instance, scheduler, desc_heap, profile, graphics_key, *pipeline_cache, infos,
                     no_runtime_infos, fetch, modules, sdata, true, spv_hashes);
             }
@@ -1873,14 +2089,14 @@ void PipelineCache::PumpWarmUp() {
     if (warm.readers_left.load(std::memory_order_acquire) != 0 || !warm.pool->Idle() || !warm.built.Empty()) {
         return;
     }
-    std::printf("Pipeline warm-up: %u of %u pipelines in %.2f s in the background (%u threads; "
+    std::printf("Pipeline warm-up: %u of %u pipelines in %.2f s (%u threads; "
                 "priority %u/%u, on-demand %u, skipped %u, shader disk restores %u)\n",
                 warm.loaded, warm.total.load(),
                 std::chrono::duration<double>(now - warm.started).count(), warm.threads,
                 warm.startup_loaded, warm.startup_total.load(),
                 on_demand_pipeline_builds.load(), warm.skipped_game.load(),
                 on_demand_shader_restores.load());
-    LOG_INFO(Render, "Preloaded {} pipelines in the background", warm.loaded);
+    LOG_INFO(Render, "Preloaded {} pipelines", warm.loaded);
     ReportPipelineBinaryCache();
     std::printf("Warm-up profile: reader wall %.3f s, entries %.3f thread-s, shader IO/meta %.3f thread-s, "
                 "modules %.3f thread-s (%u); GPU pump %.3f s, max %.3f ms, gap max %.3f ms, "

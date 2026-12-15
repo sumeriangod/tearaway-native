@@ -173,7 +173,7 @@ private:
 
 void MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools& pools,
                        const Shader::Profile& profile, bool merge, StageSlots& slots,
-                       std::unordered_set<u64>& assigned,
+                       std::unordered_set<u64>& assigned, NativeFragments& fragments,
                        std::unordered_map<u64, Shader::Info>& program_templates) {
     Serialization::Archive archive{std::move(entry)};
     Serialization::Reader reader{archive};
@@ -208,6 +208,16 @@ void MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools
         throw Serialization::CorruptData{};
     }
 
+    const bool adapted = AdaptFragmentClipDistance(runtime, spec.runtime_info,
+                                                   profile.needs_clip_distance_emulation);
+    const bool native_fragment = !profile.needs_clip_distance_emulation &&
+                                 runtime.hw_stage == Shader::HwStage::Fragment &&
+                                 runtime.sw_stage == Shader::SwStage::Fragment;
+    if (adapted) {
+        slot_archive = {};
+        spec.Serialize(slot_archive);
+    }
+    const auto expected_spec = slot_archive.TakeOff();
     const u64 original_slot = HashCombine(program_hash, u64(permutation));
     u64 output_slot = original_slot;
     if (merge) {
@@ -221,12 +231,16 @@ void MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools
                 continue;
             }
             Shader::Info cached_info{};
-            const auto state = CheckRecipeSlot(program_hash, candidate, {slot, slot_size}, profile,
-                                               cached_info);
+            std::vector<u32> cached_code;
+            const auto state = CheckRecipeSlot(program_hash, candidate, expected_spec, profile,
+                                               cached_info, cached_code);
             if (cached_info.pgm_hash == program_hash) {
                 program_templates.try_emplace(program_hash, std::move(cached_info));
             }
             if (state == RecipeSlot::Matches) {
+                if (native_fragment) {
+                    fragments.Add(program_hash, candidate, key, expected_spec, cached_code, adapted);
+                }
                 slots.emplace(original_slot, key);
                 assigned.insert(key);
                 return;
@@ -278,6 +292,9 @@ void MaterializeShader(std::vector<u8>&& entry, GameShaders& game, Shader::Pools
     const auto ir = Shader::TranslateProgram(code, pools, info, runtime, profile);
     auto bindings = start;
     auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, ir, bindings);
+    if (native_fragment) {
+        fragments.Add(program_hash, permutation, output_slot, expected_spec, spirv, adapted);
+    }
     RegisterShaderBinary(std::move(spirv), info, permutation);
 
     // Live lookups use the first translation of a program as their resource template.
@@ -463,16 +480,18 @@ StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shad
     GameShaders game{catalog};
     std::unordered_map<u64, Shader::Info> program_templates;
     std::unordered_set<u64> assigned;
+    NativeFragments fragments;
     StageSlots slots;
     for (auto& entry : catalog.shaders) {
         try {
-            MaterializeShader(std::move(entry), game, pools, profile, merge, slots, assigned,
+            MaterializeShader(std::move(entry), game, pools, profile, merge, slots, assigned, fragments,
                               program_templates);
         } catch (const std::exception& error) {
             LOG_WARNING(Render_Vulkan, "Shader recipe left to the game: {}", error.what());
         }
         progress();
     }
+    catalog.native_fragments = fragments.Equivalents();
     return slots;
 }
 

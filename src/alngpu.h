@@ -20,6 +20,7 @@ typedef struct {
     const char *aspect_ratio;  /* Aspect ratio selected by the loader for this session. */
     const char *render_resolution; /* Effective render preset after validation. */
     unsigned guest_vblank_hz; /* Effective guest clock, checked before VideoOut starts. */
+    const char *game_locale; /* Resolved at launch, including the system-language option. */
 } AlnGpuConfig;
 #define ALN_GPU_FEATURE_RENDER_RESOLUTION (1u << 0)
 #define ALN_GPU_FEATURE_GAMEPLAY_FRAME_RATE (1u << 1)
@@ -55,6 +56,8 @@ int alngpu_choice_poll(void);
 void alngpu_choice_set_input(uint32_t (*buttons)(void));
 /* 1 while the settings menu is open: the game's pad input should be held neutral. */
 int alngpu_overlay_captures_input(void);
+/* Writes the virtual right stick (128 at rest), returns 1 for a camera-mode left click. */
+int alngpu_camera_mouse(uint8_t *x, uint8_t *y);
 /* While the right mouse button aims at the game image, returns the virtual tilt in degrees. */
 int alngpu_guiding_mouse(float *yaw, float *pitch);
 /* While the left mouse button is held over the game, returns the contact in normalized image coordinates. */

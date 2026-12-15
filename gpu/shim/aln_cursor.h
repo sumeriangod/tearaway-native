@@ -2,6 +2,9 @@
 // Cursor visibility from the last meaningful gameplay input device.
 #pragma once
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
@@ -9,6 +12,41 @@
 namespace AlnCursor {
 
 enum class Device { Mouse, Keyboard, Controller };
+
+struct Stick {
+    std::uint8_t x = 128, y = 128;
+};
+
+// Keep a short window of motion so fast mouse reports survive until the next pad read.
+// The game may read a pad many times per frame. Only the window thread advances time.
+class MouseLook {
+public:
+    Stick Sample(std::uint64_t ms, float dx, float dy, int sensitivity) {
+        const auto elapsed = std::min<std::uint64_t>(ms - last_, motion_.size());
+        for (std::uint64_t i = 0; i < elapsed; ++i) {
+            motion_[(ms - i) % motion_.size()] = {};
+        }
+        last_ = ms;
+        auto& current = motion_[ms % motion_.size()];
+        current.x += dx;
+        current.y += dy;
+        float x = 0, y = 0;
+        for (auto delta : motion_) {
+            x += delta.x;
+            y += delta.y;
+        }
+        // Full deflection at 1,000 counts/s at 100%. Limit diagonals to the stick circle.
+        const float full = float(motion_.size()) * 100.0f / sensitivity;
+        const float scale = 127.5f / std::max(full, std::sqrt(x * x + y * y));
+        return {std::uint8_t(std::lround(127.5f + x * scale)),
+                std::uint8_t(std::lround(127.5f + y * scale))};
+    }
+
+private:
+    struct Delta { float x, y; };
+    std::array<Delta, 24> motion_{};
+    std::uint64_t last_ = 0;
+};
 
 class State {
 public:
@@ -55,6 +93,27 @@ private:
 constexpr bool IsGameplayKey(bool repeat, bool host_shortcut) {
     return !repeat && !host_shortcut;
 }
+
+// Sum signed motion so pointer jitter doesn't replace controller prompts. A slow
+// deliberate move still counts even when each high-rate report is only one pixel.
+class MouseActivityFilter {
+public:
+    bool Moved(std::uint64_t ms, float dx, float dy) {
+        if (ms - start_ > 180) {
+            start_ = ms;
+            x_ = y_ = 0;
+        }
+        x_ += dx;
+        y_ += dy;
+        if (x_ * x_ + y_ * y_ < 36) return false;
+        *this = {};
+        return true;
+    }
+
+private:
+    std::uint64_t start_ = 0;
+    float x_ = 0, y_ = 0;
+};
 
 // Stick threshold in the gamepad's raw -32768..32767 units.
 inline constexpr int kStickDeadzone = 7849;

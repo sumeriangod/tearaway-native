@@ -76,6 +76,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.gyro_sensitivity = AlnInput::Sensitivity(value);
     } else if (key == AlnInput::TouchKey) {
         v.touch_sensitivity = AlnInput::Sensitivity(value);
+    } else if (key == AlnInput::MouseCameraKey) {
+        v.mouse_camera_sensitivity = AlnInput::Sensitivity(value);
     } else if (key == "smaa") {
         v.smaa = ParseBool(value, v.smaa);
     } else if (key == "graphics_card") {

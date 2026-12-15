@@ -38,6 +38,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kTearawayControllerPromptsKey, kPromptsAuto},
     {AlnInput::GyroKey, "100"},
     {AlnInput::TouchKey, "100"},
+    {AlnInput::MouseCameraKey, "100"},
     {kDisplayModeKey, "windowed"},
     {kWindowWidthKey, "1920"},
     {kWindowHeightKey, "1080"},
@@ -182,7 +183,7 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
                     [&](const AlnKeyInfo& action) { return key == action.ini_key; })) {
         return aln_key_from_name(std::string(value).c_str()) != 0;
     }
-    if (key == AlnInput::GyroKey || key == AlnInput::TouchKey) {
+    if (key == AlnInput::GyroKey || key == AlnInput::TouchKey || key == AlnInput::MouseCameraKey) {
         return std::to_string(AlnInput::Sensitivity(value)) == value;
     }
     if (key == kControllerPromptsKey || key == kTearawayControllerPromptsKey) {
@@ -578,7 +579,8 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     if (build && IsTearawayTitle(build->title_id)) {
         line("Controller prompts " + settings.Get(kTearawayControllerPromptsKey, kPromptsAuto));
         line("Input sensitivity: gyro " + settings.Get(AlnInput::GyroKey, "100") +
-             "%, virtual touchpad " + settings.Get(AlnInput::TouchKey, "100") + "%");
+             "%, virtual touchpad " + settings.Get(AlnInput::TouchKey, "100") +
+             "%, mouse camera " + settings.Get(AlnInput::MouseCameraKey, "100") + "%");
     } else {
         line(std::string("Controller prompts ") + AlnPromptStyleLabel(aln_controller_prompts_style(Utf8(settings.file()).c_str())));
     }

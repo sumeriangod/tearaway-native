@@ -1065,9 +1065,11 @@ void TestEveryCacheReaderRecoversFromCorruptData() {
     const auto serdes = ReadSource("gpu/shadps4/common/serdes.h");
     const auto storage = ReadSource("gpu/shadps4/video_core/cache_storage.cpp");
     CHECK(!serialization.empty() && !serdes.empty() && !storage.empty());
-    // Shader entries, the foreground walk, the catalog and the background reader.
-    CHECK(Count(serialization, "catch (const Serialization::CorruptData&)") == 4);
-    CHECK(Count(serialization, "ReportCorrupt(") == 4);
+    // Shader entries, foreground walk, inventory, both catalog paths and background reader.
+    CHECK(Count(serialization, "catch (const Serialization::CorruptData&)") == 6);
+    CHECK(Count(serialization, "ReportCorrupt(") == 6);
+    CHECK(Count(serialization, "ReportCorrupt(\"shader preparation inventory\")") == 1);
+    CHECK(Count(serialization, "ReportCorrupt(\"native catalog pipeline\")") == 1);
     // Only reading throws it, and nothing reads past the end on its own.
     CHECK(serdes.find("common/assert.h") == std::string::npos && serdes.find("ASSERT") == std::string::npos);
     CHECK(Count(serdes, "throw CorruptData{}") == 5);
@@ -1090,6 +1092,14 @@ struct StartupProbe {
 };
 
 void TestBackgroundStartupIsPreferred() {
+    CHECK(StartupWaitReason(false, false, false) == nullptr);
+    CHECK(std::string_view(StartupWaitReason(false, false, true)) == "incomplete driver cache");
+    for (const bool incomplete : {false, true}) {
+        CHECK(std::string_view(StartupWaitReason(false, true, incomplete)) == "HDD cache");
+        for (const bool hdd : {false, true}) {
+            CHECK(std::string_view(StartupWaitReason(true, hdd, incomplete)) == "catalog update");
+        }
+    }
     for (const char* env : {static_cast<const char*>(nullptr), "", "0"}) {
         StartupProbe started{true};
         CHECK(ChoosePipelineStartup(env, started) == PipelineStartup::Background);
@@ -1130,23 +1140,26 @@ void TestPresenterStartupPolicy() {
     const auto background = Pos(presenter, "return cache.StartBackgroundWarmUp();");
     const auto fallback = Pos(presenter, "PipelineCachePolicy::PipelineStartup::OnDemand) {");
     const auto on_demand = Pos(presenter, "cache.StartOnDemand();");
-    const auto binary_return = presenter.find("return;\n    }\n", on_demand);
-    const auto without_binaries = Pos(presenter, "// Without pipeline binaries");
+    const auto binary_return = presenter.find("return;", on_demand);
+    const auto without_binaries = Pos(presenter, "else if (!cache.StartBackgroundWarmUp())");
     CHECK(binaries < choose && choose < background && background < fallback && fallback < on_demand);
     CHECK(binary_return != std::string::npos && binary_return < without_binaries);
     CHECK(Count(presenter, "StartOnDemand()") == 1);
     CHECK(Count(presenter, "std::getenv(\"ALN_PIPELINE_ON_DEMAND\")") == 1);
 
-    // Existing caches use the ordinary background and fallback paths.
+    // Reuse the background workers for repairs. No second bulk warm-up on this path.
     const auto binary_path = presenter.substr(binaries, without_binaries - binaries);
     CHECK(Count(binary_path, ".WarmUp(") == 0);
-    CHECK(Count(binary_path, "PresentLoadingFrame") == 0 && Count(binary_path, "SetLoading") == 0);
+    CHECK(Count(binary_path, "PresentLoadingFrame") == 0);
+    CHECK(Count(binary_path, "AlnOverlay::SetLoading(false, 0, 0)") == 0);
     const auto old_path = presenter.substr(without_binaries);
-    CHECK(Pos(old_path, "if (cache.StartBackgroundWarmUp()) {") <
-          Pos(old_path, "show_loading(0, 0);"));
     CHECK(Pos(old_path, "show_loading(0, 0);") < Pos(old_path, "cache.WarmUp(show_loading);"));
     CHECK(Count(old_path, "cache.WarmUp(") == 1);
     CHECK(Count(old_path, "StartOnDemand") == 0);
+    const auto wait = Pos(old_path, "if (cache.WaitForStartupWarmUp(show_loading))");
+    CHECK(Pos(old_path, "cache.WarmUp(show_loading);") < wait);
+    CHECK(Count(presenter, "cache.WaitForStartupWarmUp(show_loading)") == 1);
+    CHECK(Count(old_path.substr(wait), "AlnOverlay::SetLoading(false, 0, 0)") == 1);
 
     // Background warm-up still refuses a store that cannot be read concurrently, before it starts anything.
     const auto start = Pos(serialization, "bool PipelineCache::StartBackgroundWarmUp() {");
@@ -1154,6 +1167,9 @@ void TestPresenterStartupPolicy() {
     const auto first_use = Pos(serialization, "background = new BackgroundWarmup;");
     CHECK(start < guard && guard < first_use);
     CHECK(guard != std::string::npos && serialization.substr(guard, 80).find("return false;") != std::string::npos);
+    const auto probe = serialization.find("!HaveIndexedBinaries()", first_use);
+    CHECK(first_use < probe && probe < serialization.find("warm.pool->Push(", first_use));
+    CHECK(Count(serialization, "WaitForStartupWarmUp(progress, true)") == 1);
 
     // Background builds use the shared build gate and publish only the first pipeline of a key.
     CHECK(Count(serialization, "build_gate, PipelineCachePolicy::BuildGate::Kind::Warmup}") == 1);
@@ -1183,6 +1199,42 @@ Bytes MakeDriverKey(std::uint8_t tag, std::size_t size = 16) {
         key[i] = std::uint8_t(tag + i * 7);
     }
     return key;
+}
+
+void TestIncompleteDriverCache() {
+    const auto id = MakeBinaryIndexIdentity(Identity("CUSA00562", "1.04"), Gpu, 7,
+                                            MakeDriverKey(1));
+    BinaryKeyIndex index;
+    index.Reset(id);
+    const auto shared = MakeDriverKey(2), other = MakeDriverKey(3);
+    const auto have_shared = [&](const auto& key) { return key == shared; };
+    CHECK(!index.HasAllBinaries(have_shared));
+    index.Put(MakeDigest(1), shared);
+    index.Put(MakeDigest(2), shared);
+    CHECK(index.HasAllBinaries(have_shared));
+    index.Put(MakeDigest(3), other);
+    CHECK(!index.HasAllBinaries(have_shared));
+    CHECK(index.HasAllBinaries([&](const auto& key) { return key == shared || key == other; }));
+    CHECK(index.Size() == 3 && index.Find(MakeDigest(3)) == other);
+}
+
+void TestPreparedCatalogCoverage() {
+    const std::vector<std::string> expected{"ps.meta", "ps.spv", "a.key", "b.key"};
+    auto files = expected;
+    CHECK(CoversCatalog(files, {}, 1, 2)); // legacy digest only
+    CHECK(!CoversCatalog(files, {}, 1, 3));
+    CHECK(!CoversCatalog(files, {}, 2, 2));
+    CHECK(CoversCatalog(files, expected, 1, 2));
+    files.emplace_back("learned.key");
+    CHECK(CoversCatalog(files, expected, 1, 2));
+    files[3] = "different.key";
+    CHECK(!CoversCatalog(files, expected, 1, 2));
+    files[3] = "b.key";
+    files[0] = "other.meta";
+    CHECK(!CoversCatalog(files, expected, 1, 2));
+    files[0] = "ps.meta";
+    files[1] = "other.spv";
+    CHECK(!CoversCatalog(files, expected, 1, 2));
 }
 
 void TestBinaryKeyIndexFastPathAndPersistence() {
@@ -1590,23 +1642,28 @@ void TestWarmRestoreNeverReusesAnotherPermutationsSlot() {
         std::vector<int>{}, 0, 7, [](int s) { return s; }, false, [](std::size_t) -> bool { throw 1; });
     CHECK(!cold.found && cold.index == 0);
 
-    // The store may hold the wanted specialization in another slot: the restore places it in the next slot.
+    // A restore out of order must keep the original slot, including a hole
+    // below modules.size() while the other pipelines are still loading.
     PermutationModel moved;
     moved.modules = {1};
     moved.store = {{0, 1}, {1, 2}, {2, 3}};
     const PermutationSlot found = FindPermutation(
-        moved.modules, 0, 3, [](int s) { return s; }, true, [&](std::size_t index) {
+        moved.modules, 0, 3, [](int s) { return s; }, true, [&](std::size_t) {
             for (const auto& [slot, spec] : moved.store) {
                 if (spec == 3) {
-                    moved.modules.resize(std::max(moved.modules.size(), index + 1));
-                    moved.modules[index] = spec;
-                    ++moved.restores;
-                    return true;
+                    return moved.Restore(slot);
                 }
             }
             return false;
         });
-    CHECK(found.found && found.index == 1 && moved.modules.size() == 2 && moved.modules[1] == 3);
+    CHECK(found.found && found.index == 2 && moved.modules.size() == 3 && moved.modules[2] == 3);
+    const auto hole = FindPermutation(
+        moved.modules, 2, 2, [](int s) { return s; }, true,
+        [&](std::size_t) { return moved.Restore(1); });
+    CHECK(hole.found && hole.index == 1 && moved.modules.size() == 3 && moved.modules[2] == 3);
+    const auto serialization = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
+    CHECK(Count(serialization, "program.InsertPermut(module, std::move(spec), loaded_idx, spv_hash);") == 1);
+    CHECK(Count(serialization, "loaded_idx < program.modules.size() && program.modules[loaded_idx].module") == 1);
 
     // Sessions over one store, each drawing the specializations in its own order: the first is cold.
     for (const bool upstream : {true, false}) {
@@ -1677,6 +1734,8 @@ int main() {
     TestBackgroundStartupIsPreferred();
     TestOnDemandOverrideSkipsTheBackgroundStart();
     TestPresenterStartupPolicy();
+    TestIncompleteDriverCache();
+    TestPreparedCatalogCoverage();
     TestBinaryKeyIndexFastPathAndPersistence();
     TestBinaryKeyIndexInvalidationAndCorruption();
     TestStartupOrderPriorityAndFallback();

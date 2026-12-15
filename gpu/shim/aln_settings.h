@@ -44,6 +44,8 @@ struct Values {
     std::atomic<int> rcas_strength{75};
     std::atomic<int> gyro_sensitivity{100};
     std::atomic<int> touch_sensitivity{100};
+    std::atomic<int> mouse_camera_sensitivity{100};
+    std::string game_locale = "en"; ///< Set before the window thread starts.
     std::atomic<bool> smaa{false};
     std::string graphics_card; ///< exact Vulkan device name; empty: the first usable device. Set by Load() only
     std::atomic<int> anisotropy{0}; ///< 0: the game's own; 2, 4, 8 or 16 times

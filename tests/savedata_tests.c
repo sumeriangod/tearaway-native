@@ -817,6 +817,70 @@ static void test_commit_failures(void) {
 }
 
 #ifdef _WIN32
+static void test_tearaway_profile_only_save(void) {
+    MountResult r;
+    char photos[740], staged[760], original[760], text[64], log[2048];
+    use_profile(user_a);
+    runtime_savedata_configure("CUSA00562",NULL);
+    runtime_savedata_set_test_hooks(NULL,NULL);
+    snprintf(photos,sizeof(photos),"%s/savedata/1/CUSA00562/0000.aln-work/snaps",user_a);
+    snprintf(staged,sizeof(staged),"%s/1.jpg",photos);
+    snprintf(original,sizeof(original),"%s/savedata/1/CUSA00562/0000/snaps/1.jpg",user_a);
+    snprintf(log_path,sizeof(log_path),"%s/tearaway-save-log.txt",root);
+    CHECK(mount_save("0000",MODE_RDWR|MODE_CREATE,&r)==0);
+    CHECK(make_dir(photos)==0);
+    write_text(staged,"first");
+    CHECK(save_umount(&r.point)==0);
+
+    CHECK(mount_save("0000",MODE_RDWR,&r)==0);
+    int fd=(int)runtime_file_open("/savedata0/profile.0",GUEST_WRONLY|GUEST_CREAT,0644);
+    CHECK(fd>=0 && runtime_file_write(fd,"base",4)==4);
+    if (fd>=0) runtime_file_close(fd);
+    CHECK(!exists(staged) && exists(original));
+    CHECK(!DeleteFileA(original));
+    MountPoint malformed={"/savedata0x"};
+    CHECK(save_umount(&malformed)==ERR_NOT_FOUND);
+    CHECK(!DeleteFileA(original));
+    capture_begin();
+    int result=save_umount(&r.point);
+    capture_end(log,sizeof(log));
+    CHECK(result==0);
+    read_text(original,text,sizeof(text));
+    CHECK(!strcmp(text,"first"));
+    CHECK(strstr(log,"1 without copying") || strstr(log,"2 files, 9 bytes"));
+
+    /* A directory listing and a direct write both require a private snapshot. */
+    CHECK(mount_save("0000",MODE_RDWR,&r)==0);
+    fd=(int)runtime_file_open("/savedata0/snaps",0,0);
+    CHECK(fd>=0 && exists(staged));
+    if (fd>=0) runtime_file_close(fd);
+    CHECK(save_umount(&r.point)==0);
+    CHECK(mount_save("0000",MODE_RDWR,&r)==0);
+    fd=(int)runtime_file_open("/savedata0/snaps/1.jpg",GUEST_WRONLY|GUEST_TRUNC,0644);
+    CHECK(fd>=0 && runtime_file_write(fd,"other",5)==5);
+    if (fd>=0) runtime_file_close(fd);
+    read_text(original,text,sizeof(text));
+    CHECK(!strcmp(text,"first"));
+    CHECK(save_umount(&r.point)==0);
+    read_text(original,text,sizeof(text));
+    CHECK(!strcmp(text,"other"));
+
+    /* An incomplete snapshot must not be committed, even if the game ignores EIO. */
+    CHECK(mount_save("0000",MODE_RDWR,&r)==0);
+    CHECK(RemoveDirectoryA(photos));
+    CHECK(runtime_file_open("/savedata0/snaps/1.jpg",0,0)==-EIO);
+    CHECK(save_umount(&r.point)==ERR_INTERNAL);
+    CHECK(mount_save("0000",MODE_RDWR,&r)==0);
+    CHECK(RemoveDirectoryA(photos));
+    CHECK(save_umount(&r.point)==ERR_INTERNAL);
+    read_text(original,text,sizeof(text));
+    CHECK(!strcmp(text,"other"));
+    DirName dir={"0000"};
+    Delete del={.user=1,.dir=&dir};
+    CHECK(save_delete(&del)==0);
+    use_profile(user_a);
+}
+
 static void test_autosave_attachments(void) {
     MountResult r;
     char photos[700], original[740], staged[740], stable[740], pending[740], removed[740], text[64], log[2048];
@@ -1103,6 +1167,7 @@ int main(void) {
     runtime_savedata_set_test_hooks(NULL, NULL);
 #ifdef _WIN32
     test_autosave_attachments();
+    test_tearaway_profile_only_save();
 #endif
     test_root_guard();
     CHECK(aln_test_temp_remove(&fixture, ALN_SOURCE_DIR));

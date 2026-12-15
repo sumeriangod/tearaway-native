@@ -24,6 +24,9 @@ void SetCurrentThreadPriority(ThreadPriority new_priority);
 
 void SetCurrentThreadName(const char* name);
 
+// Name one of the cooperating render threads and apply the optional Windows scheduling hint.
+void ConfigureRenderThread(const char* name);
+
 void SetThreadName(void* thread, const char* name);
 
 bool AccurateSleep(std::chrono::nanoseconds duration, std::chrono::nanoseconds* remaining,

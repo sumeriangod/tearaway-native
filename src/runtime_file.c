@@ -56,7 +56,7 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 typedef struct { uint64_t offset, size; const unsigned char *data; } OverlayPatch;
 typedef struct { char guest[512]; uint64_t length; OverlayPatch *patches; size_t count; } Overlay;
 typedef struct { int used, host; Listing *dir; size_t position; char path[512]; const Overlay *overlay; } File;
-typedef struct { char guest[64]; char host[512]; } Mount;
+typedef struct { char guest[64]; char host[512]; RuntimePreparePath prepare; void *context; } Mount;
 #define MAX_OVERLAYS 4
 static File files[MAX_FILES];
 static Mount mounts[MAX_MOUNTS];
@@ -67,15 +67,19 @@ static uint64_t bytes_read;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 
 int runtime_file_mount(const char *guest,const char *host) {
+    return runtime_file_mount_prepared(guest,host,NULL,NULL);
+}
+int runtime_file_mount_prepared(const char *guest,const char *host,RuntimePreparePath prepare,void *context) {
+    if (strlen(guest)>=64 || strlen(host)>=512) return -1;
     pthread_mutex_lock(&lock);
-    for (size_t i=0;i<mount_count;++i) if (!strcmp(mounts[i].guest,guest)) {
-        snprintf(mounts[i].host,sizeof(mounts[i].host),"%s",host);
-        pthread_mutex_unlock(&lock); return 0;
-    }
-    if (mount_count==MAX_MOUNTS || strlen(guest)>=64 || strlen(host)>=512) { pthread_mutex_unlock(&lock); return -1; }
-    snprintf(mounts[mount_count].guest,64,"%s",guest);
-    snprintf(mounts[mount_count].host,512,"%s",host);
-    ++mount_count;
+    size_t i=0;
+    while (i<mount_count && strcmp(mounts[i].guest,guest)) ++i;
+    if (i==MAX_MOUNTS) { pthread_mutex_unlock(&lock); return -1; }
+    if (i==mount_count) ++mount_count;
+    snprintf(mounts[i].guest,64,"%s",guest);
+    snprintf(mounts[i].host,512,"%s",host);
+    mounts[i].prepare=prepare;
+    mounts[i].context=context;
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -215,6 +219,7 @@ static int translate(const char *guest,char *out,size_t size) {
     int is_addon=0;
     if (!m) result=ENOENT;
     else if ((size_t)snprintf(out,size,"%s%s",m->host,buffer+best)>=size) result=ENAMETOOLONG;
+    else if (m->prepare && m->prepare(m->context,buffer+best)) result=EIO;
     else { root=strlen(m->host); is_addon=!strncmp(m->guest,"/addcont",8); }
     pthread_mutex_unlock(&lock);
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);

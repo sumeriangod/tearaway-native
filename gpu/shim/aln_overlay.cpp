@@ -78,6 +78,7 @@ bool initialized = false;
 // The Options menu (F1) and the Cheats menu (F10), never both: open, or closing and still holding the game's input
 // until what the menu received is released.
 std::atomic<bool> options_open{false};
+bool options_keyboard = false; // Menu navigation is independent of the game's remappable keys.
 std::atomic<bool> cheat_open{false};
 bool cheat_focused = false;
 aln::cheats::MenuList cheat_list;
@@ -241,6 +242,7 @@ void TrackMenuKeys() {
         const size_t index = size_t(key - ImGuiKey_NamedKey_BEGIN);
         if (ImGui::IsKeyPressed(ImGuiKey(key), false)) {
             menu_pressed.set(index);
+            options_keyboard = key < ImGuiKey_GamepadStart || key > ImGuiKey_GamepadRStickDown;
         } else if (!ImGui::IsKeyDown(ImGuiKey(key))) {
             menu_pressed.reset(index);
         }
@@ -270,7 +272,7 @@ void OptionsMenu() {
     if (ClosingMenu()) {
         return;
     }
-    if (AlnOptionsUi::Frame(runtime_pad_player_one_xbox() != 0) == AlnOptionsUi::Result::Close) {
+    if (AlnOptionsUi::Frame(runtime_pad_player_one_xbox() != 0, options_keyboard) == AlnOptionsUi::Result::Close) {
         menu_close.Request();
     }
 }
@@ -921,6 +923,7 @@ bool HandleEvent(const SDL_Event& event) {
         const bool down = event.type == SDL_EVENT_KEY_DOWN;
         if (AlnOptions::IsMenuKey(event.key.scancode, event.key.mod)) {
             if (down) {
+                options_keyboard = true;
                 PressOptionsMenuKey(event.key.repeat);
             }
             return true;
@@ -958,6 +961,7 @@ bool HandleEvent(const SDL_Event& event) {
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        if (button.completes) options_keyboard = false;
         if (button.completes && PressOptionsMenuKey(false)) {
             return true;
         }
@@ -1000,6 +1004,7 @@ bool HandleEvent(const SDL_Event& event) {
                            : event.button.button == SDL_BUTTON_MIDDLE ? 2
                                                                       : -1;
         if (button >= 0) {
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) options_keyboard = true;
             io.AddMouseButtonEvent(button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
         }
         return true;
@@ -1026,9 +1031,9 @@ void SetLoading(bool active, u32 done, u32 total) {
     loading = active;
 }
 
-void ShowNotice(const std::string& text) {
+void ShowNotice(const std::string& text, std::chrono::seconds duration) {
     std::scoped_lock lock{imgui_mutex};
-    SetNotice(text);
+    SetNotice(text, duration);
 }
 
 bool Visible() {

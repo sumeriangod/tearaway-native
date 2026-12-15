@@ -15,12 +15,14 @@
 #include "aln_sdl_compat.h"
 #include "aln_overlay.h"
 #include "aln_graphics.h"
+#include "aln_input.h"
 #include "aln_latency_trace.h"
 #include "aln_options_menu.h"
 #include "aln_present.h"
 #include "aln_present_blit.h"
 #include "aln_settings.h"
 #include "aln_title.h"
+#include "tearaway_pad_prompts.h"
 #ifdef _WIN32
 #include "video_core/renderer_opengl/gl_angle.h"
 #endif
@@ -280,6 +282,38 @@ void WindowSDL::UpdateMouseInput() {
                          SDL_GetMouseFocus() == window;
     mouse_blocked = allowed ? mouse_blocked & held : held;
     const SDL_MouseButtonFlags active = held & ~mouse_blocked;
+    const bool relative = camera_enabled && allowed && !(held & SDL_BUTTON_RMASK);
+    const bool switching = SDL_GetWindowRelativeMouseMode(window) != relative;
+    if (switching) {
+        // Start the absolute Guiding Light at the centre, regardless of the previous turn.
+        if (allowed && (active & SDL_BUTTON_RMASK)) {
+            int width = 0, height = 0;
+            if (SDL_GetWindowSize(window, &width, &height)) {
+                x = width * 0.5f;
+                y = height * 0.5f;
+                SDL_WarpMouseInWindow(window, x, y);
+            }
+        }
+        camera_motion = {};
+        if (!SDL_SetWindowRelativeMouseMode(window, relative)) {
+            LOG_WARNING(Frontend, "Mouse camera: {}", SDL_GetError());
+            camera_enabled = false;
+            runtime_pad_prompt_camera(false);
+        }
+        SDL_GetRelativeMouseState(nullptr, nullptr); // discard motion from the previous mode
+    }
+
+    CameraMouse camera;
+    if (camera_enabled && allowed) {
+        camera.cross = (active & SDL_BUTTON_LMASK) != 0;
+        if (relative && !switching) {
+            float dx = 0, dy = 0;
+            SDL_GetRelativeMouseState(&dx, &dy);
+            camera.stick = camera_motion.Sample(SDL_GetTicks(), dx, dy, AlnSettings::Get().mouse_camera_sensitivity);
+        }
+    }
+    mouse_camera.store(camera, std::memory_order_relaxed);
+
     MouseTouch touch;
     MouseAim aim;
     int w = 0, h = 0;
@@ -289,7 +323,7 @@ void WindowSDL::UpdateMouseInput() {
                               ? AlnPresentBlit::Stretch(w, h) : AlnPresentBlit::Fit(render_width, render_height, w, h);
         const float u = std::clamp((x - rect.x0) / std::max(rect.x1 - rect.x0, 1), 0.0f, 1.0f);
         const float v = std::clamp((y - rect.y0) / std::max(rect.y1 - rect.y0, 1), 0.0f, 1.0f);
-        if (active & SDL_BUTTON_LMASK) touch = {u, v};
+        if (!camera_enabled && (active & SDL_BUTTON_LMASK)) touch = {u, v};
         if (active & SDL_BUTTON_RMASK) {
             // Project the pointer into a virtual controller tilt. The horizontal field widens with the game image.
             constexpr float half_vertical_tangent = 0.466308f;
@@ -302,6 +336,13 @@ void WindowSDL::UpdateMouseInput() {
     }
     mouse_touch.store(touch, std::memory_order_relaxed);
     mouse_aim.store(aim, std::memory_order_relaxed);
+}
+
+bool WindowSDL::ReadCameraMouse(u8* x, u8* y) const {
+    const auto camera = mouse_camera.load(std::memory_order_relaxed);
+    *x = camera.stick.x;
+    *y = camera.stick.y;
+    return camera.cross != 0;
 }
 
 bool WindowSDL::ReadGuidingMouse(float* yaw, float* pitch) const {
@@ -320,13 +361,15 @@ bool WindowSDL::ReadTouchMouse(float* x, float* y) const {
     return true;
 }
 
-// Window thread. Only the gamepads runtime_pad.c opened produce these events.
-bool WindowSDL::TrackControllerEvent(const SDL_Event& event) {
+// Return the SDL device that started a new input, or zero for noise/held controls.
+u32 WindowSDL::TrackControllerEvent(const SDL_Event& event) {
     switch (event.type) {
     case SDL_EVENT_GAMEPAD_ADDED:
     case SDL_EVENT_GAMEPAD_REMOVED:
         pad_activity.erase(event.gdevice.which);
-        return false;
+        return 0;
+    case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+        return event.gtouchpad.which;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         PadActivity& pad = pad_activity[event.gbutton.which];
@@ -336,7 +379,7 @@ bool WindowSDL::TrackControllerEvent(const SDL_Event& event) {
         } else {
             pad.state.buttons &= ~bit;
         }
-        return pad.filter.Update(pad.state);
+        return pad.filter.Update(pad.state) ? event.gbutton.which : 0;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         PadActivity& pad = pad_activity[event.gaxis.which];
@@ -347,12 +390,12 @@ bool WindowSDL::TrackControllerEvent(const SDL_Event& event) {
         case SDL_GAMEPAD_AXIS_RIGHTY: pad.state.right_y = event.gaxis.value; break;
         case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: pad.state.left_trigger = event.gaxis.value; break;
         case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: pad.state.right_trigger = event.gaxis.value; break;
-        default: return false;
+        default: return 0;
         }
-        return pad.filter.Update(pad.state);
+        return pad.filter.Update(pad.state) ? event.gaxis.which : 0;
     }
     default:
-        return false;
+        return 0;
     }
 }
 
@@ -381,7 +424,7 @@ bool WindowSDL::PollEvents() {
             TracePress(event);
         }
         const bool ui = AlnOverlay::CapturesInput();
-        const bool controller_activity = TrackControllerEvent(event);
+        const u32 controller_activity = TrackControllerEvent(event);
         if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {
             std::scoped_lock lock{text_mutex};
             if (event.type == SDL_EVENT_TEXT_INPUT) {
@@ -414,16 +457,32 @@ bool WindowSDL::PollEvents() {
         }
         if (controller_activity && !ui) {
             cursor.ControllerActivity();
+            prompt_motion = {};
+            if (!text_active && SDL_GetKeyboardFocus() == window) runtime_pad_prompt_controller(controller_activity);
         }
         switch (event.type) {
         case SDL_EVENT_MOUSE_MOTION:
             if (!ui) {
                 cursor.MouseMoved();
+                if (!text_active && event.motion.which != SDL_TOUCH_MOUSEID && SDL_GetKeyboardFocus() == window &&
+                    prompt_motion.Moved(SDL_GetTicks(), event.motion.xrel, event.motion.yrel)) {
+                    runtime_pad_prompt_mouse();
+                }
             }
             break;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             if (!ui) {
                 cursor.MouseButtonPressed();
+                if (text_active || SDL_GetKeyboardFocus() != window || event.button.which == SDL_TOUCH_MOUSEID) break;
+                if (event.button.button == SDL_BUTTON_MIDDLE) {
+                    camera_enabled = !camera_enabled;
+                    runtime_pad_prompt_camera(camera_enabled);
+                    mouse_blocked = SDL_GetMouseState(nullptr, nullptr);
+                    AlnOverlay::ShowNotice(AlnInput::MouseModeNotice(camera_enabled, AlnSettings::Get().game_locale),
+                                           std::chrono::seconds(4));
+                }
+                if (event.button.button == SDL_BUTTON_LEFT || event.button.button == SDL_BUTTON_RIGHT ||
+                    event.button.button == SDL_BUTTON_MIDDLE) runtime_pad_prompt_mouse();
             }
             break;
         case SDL_EVENT_MOUSE_WHEEL:
@@ -444,6 +503,7 @@ bool WindowSDL::PollEvents() {
                 }
             } else if (AlnCursor::IsGameplayKey(event.key.repeat, host_shortcut) && !ui) {
                 cursor.KeyboardActivity();
+                if (!text_active && SDL_GetKeyboardFocus() == window) runtime_pad_prompt_keyboard(event.key.scancode);
             }
             break;
         }

@@ -15,7 +15,7 @@ namespace AlnOptionsUi {
 enum class Result { Stay, Close };
 
 void Reset();
-Result Frame(bool xbox);
+Result Frame(bool xbox, bool keyboard = false);
 
 struct View {
     AlnOptions::Page page;

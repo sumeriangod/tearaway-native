@@ -55,6 +55,7 @@ void RegisterShaderBinary(std::vector<u32>&& spv, const Shader::Info& info, size
 
 enum class RecipeSlot { Empty, Matches, Occupied };
 RecipeSlot CheckRecipeSlot(u64 program_hash, size_t permutation, std::span<const u8> expected_spec,
-                           const Shader::Profile& profile, Shader::Info& cached_info);
+                           const Shader::Profile& profile, Shader::Info& cached_info,
+                           std::vector<u32>& cached_code);
 
 } // namespace Vulkan

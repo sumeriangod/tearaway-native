@@ -79,6 +79,7 @@ struct Info {
 };
 
 struct PadLabels {
+    const char* select;
     const char* left_shoulder;
     const char* right_shoulder;
     const char* confirm;
@@ -120,8 +121,8 @@ std::vector<Info> Hotkeys() {
         {aln::Tr("Touchpad swipe on Xbox"), aln::Tr("Hold RB + flick right stick")},
         {aln::Tr("Draw on Xbox"), aln::Tr("Hold L3 + RB and move right stick"),
          aln::Tr("Hold L3 first. Release RB to lift. Keep L3 held to reposition.")},
-        {aln::Tr("Draw with the mouse"), aln::Tr("Hold left mouse button and drag"),
-         aln::Tr("Release to lift, or click briefly to tap.")},
+        {aln::Tr("Mouse camera"), aln::Tr("Click wheel, then move mouse"), aln::Tr(AlnInput::MouseLookHelp)},
+        {aln::Tr("Draw with the mouse"), aln::Tr("Hold left button and drag"), aln::Tr(AlnInput::MouseDrawHelp)},
         {aln::Tr("Guiding Light with mouse"), aln::Tr("Hold right mouse button and aim"),
          aln::Tr("Release the button to drop what you are dragging.")},
         {aln::Tr("Guiding Light on Xbox"), aln::Tr("Hold LT / RT and aim with right stick")},
@@ -427,10 +428,10 @@ void DrawFooter(const ImVec4& accent, float line, const PadLabels& pad, bool exi
         ImGui::TextColored(accent, "%s", aln::Tr(state.status).c_str());
     }
     ReserveSpace(line * kFooterOptionalLines, ImGui::GetCursorPosY() - start_y);
-    const std::string action = exit_selected ? std::string(pad.confirm) + " / Enter  " + aln::Tr("Confirm")
+    const std::string action = exit_selected ? std::string(pad.confirm) + "  " + aln::Tr("Confirm")
         : std::string(kArrowLeft) + " " + kArrowRight + " / " + pad.confirm + "  " + aln::Tr("Change");
-    ImGui::TextColored(kDim, "%s   %s   [%s] [%s] / Q E  %s   %s / Esc  %s",
-                       aln::Tr("D-pad / Arrows  Select"), action.c_str(),
+    ImGui::TextColored(kDim, "%s  %s   %s   [%s] [%s]  %s   %s  %s",
+                       pad.select, aln::Tr("Select"), action.c_str(),
                        pad.left_shoulder, pad.right_shoulder, aln::Tr("Page"), pad.back, aln::Tr("Back"));
 }
 
@@ -520,7 +521,7 @@ void Reset() {
     Chords().DropHeldBack();
 }
 
-Result Frame(bool xbox) {
+Result Frame(bool xbox, bool keyboard) {
     const ImGuiIO& io = ImGui::GetIO();
     const ImGuiStyle& style = ImGui::GetStyle();
     const float scales = std::max(style.FontScaleMain * style.FontScaleDpi, 0.01f);
@@ -535,7 +536,9 @@ Result Frame(bool xbox) {
         return Result::Close;
     }
     ImGui::PushFont(nullptr, em / scales);
-    const PadLabels pad = xbox ? PadLabels{"LB", "RB", "A", "B"} : PadLabels{"L1", "R1", "Cross", "Circle"};
+    const PadLabels pad = keyboard ? PadLabels{aln::Tr("Arrows"), "Q", "E", "Enter", "Esc"}
+                          : xbox ? PadLabels{"D-pad", "LB", "RB", "A", "B"}
+                                 : PadLabels{"D-pad", "L1", "R1", "Cross", "Circle"};
     Draw(pages, AlnOptions::PageIndex(pages, state.page), em, scales, pad);
     ImGui::PopFont();
     return Result::Stay;

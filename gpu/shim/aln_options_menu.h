@@ -188,6 +188,7 @@ enum class Id {
     SkipIntro,
     GyroSensitivity,
     TouchSensitivity,
+    MouseCameraSensitivity,
 };
 
 struct Setting {
@@ -251,6 +252,8 @@ inline constexpr Setting kSettings[] = {
      AlnInput::GyroHelp, Apply::Live, AlnInput::Sensitivities},
     {Id::TouchSensitivity, Page::Controls, AlnInput::TouchKey, "Virtual touchpad sensitivity",
      AlnInput::TouchHelp, Apply::Live, AlnInput::Sensitivities},
+    {Id::MouseCameraSensitivity, Page::Controls, AlnInput::MouseCameraKey, "Mouse camera sensitivity",
+     AlnInput::MouseCameraHelp, Apply::Live, AlnInput::Sensitivities},
 };
 
 constexpr const Setting& SettingOf(Id id) {
@@ -337,6 +340,7 @@ inline std::string Current(const AlnSettings::Values& v, Id id) {
     case Id::SkipIntro: return flag(v.skip_intro);
     case Id::GyroSensitivity: return std::to_string(v.gyro_sensitivity.load());
     case Id::TouchSensitivity: return std::to_string(v.touch_sensitivity.load());
+    case Id::MouseCameraSensitivity: return std::to_string(v.mouse_camera_sensitivity.load());
     }
     return {};
 }
@@ -380,6 +384,7 @@ inline void ApplyLive(AlnSettings::Values& v, Id id, std::string_view value) {
     case Id::FrameCounter: v.show_fps = on; break;
     case Id::GyroSensitivity: v.gyro_sensitivity = AlnInput::Sensitivity(value); break;
     case Id::TouchSensitivity: v.touch_sensitivity = AlnInput::Sensitivity(value); break;
+    case Id::MouseCameraSensitivity: v.mouse_camera_sensitivity = AlnInput::Sensitivity(value); break;
     case Id::AspectRatio:
     case Id::RenderResolution:
     case Id::RenderScale:

@@ -3,8 +3,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <string>
+#include <string_view>
 #include <thread>
 
 
@@ -194,6 +197,26 @@ bool AccurateSleep(const std::chrono::nanoseconds duration, std::chrono::nanosec
 }
 
 #endif
+
+void ConfigureRenderThread(const char* name) {
+    SetCurrentThreadName(name);
+#if defined(_WIN32) && defined(THREAD_POWER_THROTTLING_CURRENT_VERSION)
+    const char* value = std::getenv("TEARAWAY_RENDER_QOS");
+    if (value && std::string_view{value} == "0") {
+        return;
+    }
+    // Keep decode, draw recording and Vulkan recording at the same QoS. Windows
+    // still chooses the processors and respects the user's affinity settings.
+    THREAD_POWER_THROTTLING_STATE state{THREAD_POWER_THROTTLING_CURRENT_VERSION,
+                                       THREAD_POWER_THROTTLING_EXECUTION_SPEED, 0};
+    if (SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &state, sizeof(state))) {
+        std::printf("Render scheduling: HighQoS requested for %s\n", name);
+    } else {
+        std::printf("Render scheduling: keeping Windows default for %s (error %lu)\n",
+                    name, GetLastError());
+    }
+#endif
+}
 
 #ifdef _WIN32
 

@@ -531,8 +531,42 @@ void TestHeldControllersAndMouse() {
     CHECK(!Apply(state));
 }
 
+void TestMouseLook() {
+    AlnCursor::MouseLook mouse;
+    auto axis = mouse.Sample(1000, 0, 0, 100);
+    CHECK(axis.x == 128 && axis.y == 128);
+    axis = mouse.Sample(1001, 24, 0, 100);
+    CHECK(axis.x == 255 && axis.y == 128);
+    CHECK(mouse.Sample(1018, 0, 0, 100).x == 255);
+    CHECK(mouse.Sample(1025, 0, 0, 100).x == 128);
+    axis = mouse.Sample(1030, -180, 180, 100);
+    CHECK(axis.x == 37 && axis.y == 218);
+    axis = mouse.Sample(2000, 0, -24, 100);
+    CHECK(axis.x == 128 && axis.y == 0);
+    mouse = {};
+    for (int i = 0; i < 48; ++i) axis = mouse.Sample(i, 0.5f, 0, 100);
+    CHECK(axis.x == 191 && axis.y == 128);
+    for (int i = 48; i < 96; i += 8) axis = mouse.Sample(i, 4, 0, 100);
+    CHECK(axis.x == 191 && axis.y == 128);
+    CHECK(mouse.Sample(89, 0, 0, 200).x == 255);
+    CHECK(mouse.Sample(89, 0, 0, 50).x == 159);
+    mouse = {};
+    CHECK(mouse.Sample(90, 0, 0, 100).x == 128);
+}
+
 // How window.cpp feeds the state machine: one Show/Hide pair, only on a change; the cursor shown again when the window
 // goes; input the overlay takes, repeats and host shortcuts never change the last device.
+void TestPromptMotion() {
+    AlnCursor::MouseActivityFilter motion;
+    for (int n = 0; n < 60; ++n) CHECK(!motion.Moved(1000 + n, n % 2 ? 1 : -1, 0));
+    CHECK(!motion.Moved(1070, 4, 0));
+    CHECK(!motion.Moved(1420, 2, 0)); // old motion expired
+    for (int n = 0; n < 3; ++n) CHECK(!motion.Moved(1430 + n, 1, 0));
+    CHECK(motion.Moved(1440, 1, 0));
+    CHECK(!motion.Moved(1441, 1, 1));
+    CHECK(motion.Moved(1442, -8, 0));
+}
+
 void TestWindowIntegration() {
     const std::string window = ReadSource("gpu/shim/window.cpp");
     CHECK(!window.empty());
@@ -588,6 +622,8 @@ int main() {
     TestMinimizeAndRestore();
     TestReconnectedControllerStartsFresh();
     TestHeldControllersAndMouse();
+    TestMouseLook();
+    TestPromptMotion();
     TestWindowIntegration();
     TestOverlayForcesVisible();
     TestUiInputKeepsLastDevice();

@@ -16,6 +16,19 @@ experimental 21:9 ultrawide.
 In game, open the PC options with F1 or L3 + R3 (default) and choose
 Gameplay > Exit to Desktop to close the game.
 
+Mouse and keyboard
+Click the mouse wheel to switch between drawing and camera control.
+You start in drawing mode. Left-click to tap or drag to draw.
+In camera mode, move the mouse to look around and left-click to jump or
+confirm. Hold the right button to aim the Guiding Light in either mode.
+Use WASD to move, Space to jump and Tab to bounce on drums.
+Leave Controls > Controller prompts on Auto to switch tutorial symbols
+as you move between mouse and keyboard and a controller.
+
+On a hard drive, loading cached pipelines before play can take longer.
+After upgrading, GPUs with native clipping may rebuild the cache once.
+Let preparation finish. You can keep your existing saves and cache.
+
 Use About > Save backups to back up or restore saves while the game is closed.
 About > Export diagnostics saves a local text report for troubleshooting.
 With detailed logging enabled, press F3 to mark an animation timing issue.

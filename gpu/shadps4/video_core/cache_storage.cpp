@@ -19,9 +19,15 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <mutex>
 #include <optional>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 namespace {
 
@@ -29,6 +35,35 @@ mz_zip_archive zip_ar{};
 bool ar_is_read_only{true};
 
 constexpr auto CloseDrainLimit = std::chrono::milliseconds(1500);
+
+#ifdef _WIN32
+// Query the volume behind the cache directory, including junctions and mounted folders.
+// Unknown or inaccessible media keep the usual background startup.
+bool VolumeHasSeekPenalty(const std::filesystem::path& directory) {
+    std::error_code error;
+    const auto path = std::filesystem::absolute(directory, error);
+    wchar_t mount[MAX_PATH + 1]{};
+    wchar_t volume[MAX_PATH + 1]{};
+    if (error || !GetVolumePathNameW(path.c_str(), mount, std::size(mount)) ||
+        !GetVolumeNameForVolumeMountPointW(mount, volume, std::size(volume))) {
+        return false;
+    }
+    // Open the volume itself, without the trailing separator. No data access required.
+    volume[std::wcslen(volume) - 1] = L'\0';
+    const HANDLE handle = CreateFileW(volume, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                      OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    STORAGE_PROPERTY_QUERY query{StorageDeviceSeekPenaltyProperty, PropertyStandardQuery, {}};
+    DEVICE_SEEK_PENALTY_DESCRIPTOR penalty{};
+    DWORD bytes = 0;
+    const BOOL ok = DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                                    &penalty, sizeof(penalty), &bytes, nullptr);
+    CloseHandle(handle);
+    return ok && bytes >= sizeof(penalty) && penalty.IncursSeekPenalty;
+}
+#endif
 
 std::optional<std::vector<u8>> ReadFileBytesOptional(const std::filesystem::path& path) {
     std::ifstream stream(path, std::ios::binary | std::ios::ate);
@@ -357,8 +392,31 @@ std::vector<std::string> DataBase::ListBlobs(BlobType type) {
     return names;
 }
 
+std::vector<std::string> DataBase::ListPreparedFiles() const {
+    std::vector<std::string> files;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it{cache_path, error}, end; !error && it != end;
+         it.increment(error)) {
+        const auto ext = it->path().extension();
+        if ((ext == ".key" || ext == ".meta" || ext == ".spv") && it->is_regular_file(error) &&
+            it->file_size(error) > PipelineCachePolicy::SealSize && !error) {
+            files.push_back(it->path().filename().string());
+        }
+    }
+    return files;
+}
+
 bool DataBase::ConcurrentReads() const {
     return !EmulatorSettings.IsPipelineCacheArchived();
+}
+
+bool DataBase::HasSeekPenalty(bool use_driver_binaries) const {
+#ifdef _WIN32
+    return VolumeHasSeekPenalty(cache_path) ||
+           (use_driver_binaries && VolumeHasSeekPenalty(PipelineBinaryDirectory()));
+#else
+    return false;
+#endif
 }
 
 void DataBase::ForEachBlob(BlobType type, const BlobVisitor& func,

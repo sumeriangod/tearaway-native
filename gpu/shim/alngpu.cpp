@@ -232,6 +232,7 @@ static_assert(ALN_GPU_FEATURE_TEARAWAY_FRAME_CLOCK == AlnSettings::TearawayFrame
 
 extern "C" int alngpu_init(const AlnGpuConfig* config) {
     AlnSettings::Load(config->settings_file);
+    AlnSettings::Get().game_locale = config->game_locale ? config->game_locale : "en";
     EmulatorSettings.SetVblankFrequency(config->guest_vblank_hz);
     AlnSettings::Get().tearaway_gameplay_rate = EmulatorSettings.GetVblankFrequency();
     if (config->aspect_ratio) {
@@ -375,6 +376,12 @@ ScreenshotRequests ConsumeScreenshotRequests() { return {}; }
 
 extern "C" int alngpu_overlay_captures_input(void) {
     return AlnOverlay::CapturesInput() ? 1 : 0;
+}
+
+extern "C" int alngpu_camera_mouse(uint8_t* x, uint8_t* y) {
+    if (g_window) return g_window->ReadCameraMouse(x, y);
+    *x = *y = 128;
+    return 0;
 }
 
 extern "C" int alngpu_guiding_mouse(float* yaw, float* pitch) {

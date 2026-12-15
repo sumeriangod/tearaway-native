@@ -6,13 +6,14 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.6
+## What's new in v0.2.7
 
-- Paper shadows in the orchard now stay under the scraps when the camera moves near the white flowers.
-- Windows autosaves can reuse unchanged files after the game finishes writing. Existing saves keep their format and interrupted saves still recover on the next load.
-- Xbox controllers now use **RB** for the touchpad, so you can jump on drums while steering. **View/Back** now acts as **R1**. PlayStation controls are unchanged.
+- **Click the mouse wheel** to switch between drawing and camera control. In camera mode, left-click jumps or confirms. Hold the right button to aim the Guiding Light in either mode.
+- **Auto** switches tutorial prompts between your keyboard and mouse, Xbox and PlayStation as you play. Keyboard prompts follow your bindings.
+- Profile-only autosaves can now skip copying photos and other untouched attachments on Windows. The save format stays the same.
+- Vulkan prepares more of the pipelines needed on AMD and other GPUs with native clipping. On a hard drive, cached pipelines load before gameplay. Windows now gets a performance preference for three rendering threads.
 
-[Windows v0.2.6 release notes](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.2.7 release notes](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -37,14 +38,45 @@ The ZIP includes `recomplauncher.json`. RecompLauncher accepts the same inputs a
 
 Press **F1** or **L3 + R3** to open the PC options in game. Choose **Gameplay → Exit to Desktop** to quit. **F11** toggles fullscreen.
 
+### Mouse and keyboard
+
+**Press the mouse wheel down** to switch modes. Each session starts in drawing mode. A short message explains the controls each time you switch.
+
+| Mode | Move the mouse | Left button |
+| --- | --- | --- |
+| Drawing | Move the pointer over the game image. | Click to tap the touchpad. Hold and drag to draw or swipe, then release to lift your finger. |
+| Camera | Turn the camera like the right stick. | Click to jump or confirm (Cross). |
+
+In either mode, hold the **right mouse button** and move the mouse to aim the Guiding Light when available. Release to drop what you are carrying and return to the previous mode. The PC menu and text dialogs temporarily release the pointer.
+
+Use **Tab** to bounce on drums or open presents while moving with **WASD**. You can change keyboard assignments in **Controls → Keyboard controls** in the launcher.
+
+| Default keys | Action |
+| --- | --- |
+| **W A S D** | Move (left stick) |
+| **Arrow keys** | Look around (right stick) |
+| **Space** | Cross (jump or confirm) |
+| **Left Shift** | Circle (back) |
+| **E** / **Q** | Square / Triangle |
+| **1** / **3** | L1 / R1 |
+| **R** / **F** | L2 / R2 |
+| **Z** / **C** | L3 / R3 (stick clicks) |
+| **I** / **K** / **J** / **L** | D-pad up / down / left / right |
+| **Enter** | Options (pause) |
+| **Tab** / **Backspace** | Press the left / right side of the touchpad |
+| **F1** / **Esc** | Toggle the PC menu / close it |
+| **F2** / **F3** | Toggle the frame counter / visual diagnostics |
+| **F11** | Toggle fullscreen |
+
+### Controllers
+
 | Action | Control |
 | --- | --- |
-| Aim the Guiding Light | Hold the **right mouse button** and move the mouse whenever the game enables the light. On a pad, hold a trigger and aim with motion controls or the right stick. |
+| Aim the Guiding Light | Hold a trigger and aim with motion controls or the right stick. |
 | Level the camera on a gyro controller | Hold the pad level and tap **D-pad Up** to reset aim and roll. Do this before opening the lens menu, where Up also selects a lens. |
 | Press the touchpad on Xbox | Press **RB** to bounce on drums or open presents. You can keep moving with the left stick. |
 | Use R1 on Xbox | Press **View** (**Back** on Xbox 360). |
 | Swipe on Xbox | Hold **RB** and flick the **right stick** in the requested direction. Flick up for wind. Return the stick to center to repeat. |
-| Draw on the touchpad with a mouse | Hold the **left mouse button** and drag. Release to lift your finger, or click briefly to tap. |
 | Draw on the touchpad with an Xbox pad | Hold down the **left stick** (L3), then hold **RB** and move the **right stick**. Release **RB** to lift your finger. Keep L3 held to reposition. |
 | Swipe on PlayStation | Use the touch surface directly on a DualShock 4 or DualSense that SDL recognizes. |
 
@@ -52,9 +84,21 @@ To send just a swipe on Xbox, tilt the right stick before pressing **RB**. Durin
 
 For the Squirrel King's crown, draw a closed outline and lift your finger. Select another colour with **R2/RT** and draw the jewel. Hold **R2/RT** to move the jewel onto the crown, then move the crown into the envelope. Press **R2/RT** to glue it onto the squirrel and **Circle/B** to finish.
 
-Under **Controls → Controller prompts**, choose **Auto**, **Xbox**, or **PlayStation**. The setting applies on the next launch. **Auto** follows the controller assigned to player one, including during play. If Steam Input presents your PlayStation pad as Xbox, choose **PlayStation** to see the original symbols.
+### On-screen prompts
 
-Open **Controls** in the launcher or press **F1 → Controls** while playing to adjust **Gyro sensitivity** and **Virtual touchpad sensitivity**. Both range from 50% to 200% in 25% steps and default to 100%. The gyro setting scales a controller's motion sensor. The touchpad setting scales left-button drags from the first mouse contact and right-stick drawing. Taps, physical touchpads, preset swipes and right-button Guiding Light aiming keep their usual behavior.
+Leave **Controls → Controller prompts** on **Auto** for live switching. Press a game key, move the mouse or click to show your keyboard bindings in tutorial text. Press a button, touch the touchpad or move a stick or trigger on player one's controller to switch back. Small pointer movements and stick drift are ignored.
+
+The mouse symbol next to a key is an **alternative**. The marked button shows which one to click. For example, hold **F** or the **right mouse button** for the Guiding Light. In camera mode, use **Space** (␣) or the **left mouse button** to jump. In drawing mode, the left button is reserved for the touchpad.
+
+To keep one set of controller symbols in the game text, choose **Xbox** or **PlayStation**. This can help if Steam Input reports a PlayStation controller as Xbox. Launcher changes apply on the next launch. Illustrations of the controller built into scenes stay the same. The **F1** menu shows its own navigation shortcuts independently of the game's bindings.
+
+### Sensitivity
+
+Open **Controls** in the launcher or **F1 → Controls** in game to adjust sensitivity from 50% to 200% in 25% steps. All three settings default to 100%.
+
+- **Mouse camera sensitivity** controls how quickly mouse motion turns the camera.
+- **Gyro sensitivity** scales a controller's motion sensor.
+- **Virtual touchpad sensitivity** scales left-button drags from the first mouse contact and right-stick drawing. Taps, physical touchpads, preset swipes and right-button Guiding Light aiming keep their usual behavior.
 
 ## Graphics and display
 

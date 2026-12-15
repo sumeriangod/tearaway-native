@@ -1792,7 +1792,7 @@ private:
                 ui.Toggle("Asian Menu Buttons", AsianMenuButtonsHelp().c_str(), kAsianMenuButtonsKey, false, "Off", "On");
             }
         } else {
-            ui.Combo("Controller prompts", "Auto follows the controller for player 1. Applies at launch.",
+            ui.Combo("Controller prompts", "Auto switches between your keyboard and mouse and player 1's controller as you play. Xbox and PlayStation lock the symbols. Changes apply at launch.",
                      kTearawayControllerPromptsKey, kPromptsAuto,
                      {{kPromptsAuto, "Auto"}, {kPromptsXbox, "Xbox"}, {kPromptsPlayStation, "PlayStation"}});
             std::vector<trg::Option> sensitivity;
@@ -1801,13 +1801,15 @@ private:
             }
             ui.Combo("Gyro sensitivity", AlnInput::GyroHelp, AlnInput::GyroKey, "100", sensitivity);
             ui.Combo("Virtual touchpad sensitivity", AlnInput::TouchHelp, AlnInput::TouchKey, "100", sensitivity);
+            ui.Combo("Mouse camera sensitivity", AlnInput::MouseCameraHelp, AlnInput::MouseCameraKey, "100", sensitivity);
         }
         ui.Info("Controller", "PlayStation and Xbox controllers recognized by SDL work automatically.");
         ui.Info("Touchpad on Xbox",
                 "Press RB for drums and presents. Hold RB and flick the right stick to swipe. View / Back acts as R1.");
         ui.Info("Draw with a controller",
                 "On Xbox, hold the left stick button, then hold RB and draw with the right stick. Release RB to lift.");
-        ui.Info("Draw with the mouse", "Hold the left mouse button and drag. Release to lift, or click briefly to tap.");
+        ui.Info("Mouse camera", AlnInput::MouseLookHelp);
+        ui.Info("Draw with the mouse", AlnInput::MouseDrawHelp);
         ui.Info("Guiding Light with mouse",
                 "Hold the right mouse button and move the mouse while the light is available. Release to drop what you are dragging.");
         ui.Info("Keyboard", "Controls player 1 alongside the controller.");

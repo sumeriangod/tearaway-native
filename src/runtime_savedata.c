@@ -80,7 +80,8 @@ _Static_assert(sizeof(SearchCond)==64 && sizeof(SearchResult)==56,"dir name sear
 enum { PH_LOCK, PH_RECOVER, PH_COPY, PH_SYNC, PH_MARK, PH_SWAP, PH_CLEANUP, PHASES };
 static const char *const phase_names[PHASES]={"lock wait","recovery","work copy","file sync","commit mark","swap","cleanup"};
 #define SLOW_MOUNT_MS 250
-typedef struct { uint64_t ms[PHASES], files, bytes, reused; } SaveTiming;
+typedef struct { uint64_t ms[PHASES], files, bytes, reused, deferred; } SaveTiming;
+typedef struct { struct Attachment *head; int failed; } Attachments;
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized;
@@ -97,7 +98,7 @@ static const char *last_slowest;
 static int last_failed;
 
 static struct { int used, writable; char host[700], work[720], meta[700], name[33]; uint64_t blocks, seq, mounted_at;
-                SaveTiming timing; Activity *activity; } slots[SLOTS];
+                SaveTiming timing; Activity *activity; Attachments attachments; } slots[SLOTS];
 static char memory_path[720];
 static uint64_t memory_size;
 static size_t mounts_done, commits_done, memory_writes;
@@ -238,7 +239,7 @@ static int write_file_atomic(const char *path, const void *data, size_t size) {
 static int copy_file(const char *from, const char *to) {
     FILE *in=fopen(from,"rb");
     if (!in) return -1;
-    FILE *out=fopen(to,"wb");
+    FILE *out=fopen(to,"wbx");
     if (!out) { fclose(in); return -1; }
     char buffer[65536];
     size_t n;
@@ -277,7 +278,66 @@ static struct dirent *next_entry(DIR *d, int *error) {
     }
     return entry;
 }
-static int copy_tree(const char *from, const char *to) {
+#ifdef _WIN32
+/* Most 0000 autosaves touch only the profiles and transaction. Pin the other
+ * files against writes and deletion without reading their contents. No link
+ * to a committed file is ever exposed through a writable guest mount. */
+typedef struct Attachment {
+    struct Attachment *next;
+    HANDLE source;
+    char *staged;
+    char original[];
+} Attachment;
+static int defer_attachment(Attachments *list, const char *from, const char *to) {
+    HANDLE source=CreateFileA(from,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
+    if (source==INVALID_HANDLE_VALUE) return 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    Attachment *item=NULL;
+    if (GetFileInformationByHandle(source,&info) && info.nNumberOfLinks==1 &&
+        !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_READONLY)))
+        item=malloc(sizeof(*item)+strlen(from)+strlen(to)+2);
+    if (!item) { CloseHandle(source); return 0; }
+    item->source=source;
+    strcpy(item->original,from);
+    item->staged=item->original+strlen(from)+1;
+    strcpy(item->staged,to);
+    item->next=list->head;
+    list->head=item;
+    return 1;
+}
+
+/* During play, copy before resolving even a directory listing or a rename.
+ * Only after unmount can untouched files go straight into the commit. */
+static int finish_attachments(Attachments *list, SaveTiming *commit) {
+    while (list->head) {
+        Attachment *item=list->head;
+        list->head=item->next;
+        if (!list->failed) {
+            if (commit && CreateHardLinkA(item->staged,item->original,NULL)) {
+                ++commit->reused;
+                ++commit->deferred;
+            } else if (copy_file(item->original,item->staged) || (commit && sync_file(item->staged,commit))) {
+                list->failed=1;
+            }
+        }
+        CloseHandle(item->source);
+        free(item);
+    }
+    return list->failed ? -1 : 0;
+}
+static void discard_attachments(Attachments *list) {
+    list->failed=1;
+    finish_attachments(list,NULL);
+}
+static int prepare_attachment_path(void *context, const char *suffix) {
+    Attachments *list=context;
+    if (!list->head) return list->failed;
+    if (!strcmp(suffix,"/.transaction") || !strcmp(suffix,"/profile.0") || !strcmp(suffix,"/profile.1")) return 0;
+    return finish_attachments(list,NULL);
+}
+#endif
+
+static int copy_tree(const char *from, const char *to, Attachments *pending) {
     /* Never write through a link left in a work directory by an interrupted commit. */
     if (mkdir(to,0755)) return -1;
     DIR *d=opendir(from);
@@ -288,7 +348,15 @@ static int copy_tree(const char *from, const char *to) {
         char a[1100], b[1100];
         if ((size_t)snprintf(a,sizeof(a),"%s/%s",from,e->d_name)>=sizeof(a) ||
             (size_t)snprintf(b,sizeof(b),"%s/%s",to,e->d_name)>=sizeof(b)) { r=-1; break; }
-        r=is_dir(a) ? copy_tree(a,b) : copy_file(a,b);
+#ifdef _WIN32
+        const DWORD attrs=GetFileAttributesA(a);
+        if (attrs==INVALID_FILE_ATTRIBUTES || (attrs&FILE_ATTRIBUTE_REPARSE_POINT)) { r=-1; break; }
+        const int directory=(attrs&FILE_ATTRIBUTE_DIRECTORY)!=0;
+        if (pending && !directory && !ends_with(to,WORK_SUFFIX) && defer_attachment(pending,a,b)) continue;
+#else
+        const int directory=is_dir(a);
+#endif
+        r=directory ? copy_tree(a,b,pending) : copy_file(a,b);
     }
     closedir(d);
     return r;
@@ -418,13 +486,17 @@ static int recover(const char *host) {
 }
 /* The work copy is flushed, marked complete, then renamed in place of the save. 0: done; 1: complete but not swapped
  * in yet (the next mount finishes it); -1: nothing saved, the previous save stays. */
-static int commit(const char *host, const char *work, Stopwatch *w) {
+static int commit(const char *host, const char *work, Stopwatch *w, Attachments *pending) {
     char old[720], marker[720], dir[720];
     sibling(host,OLD_SUFFIX,old,sizeof(old));
     sibling(host,COMMIT_SUFFIX,marker,sizeof(marker));
     parent_of(host,dir,sizeof(dir));
     enter(w,PH_SYNC);
-    int failed=sync_tree(work,host,w->timing);
+    int failed=pending->failed || sync_tree(work,host,w->timing);
+#ifdef _WIN32
+    if (failed) discard_attachments(pending);
+    else failed=finish_attachments(pending,w->timing);
+#endif
     if (!failed) { enter(w,PH_MARK); failed=write_file_atomic(marker,"",0); }
     if (failed) { enter(w,PH_CLEANUP); remove(marker); remove_tree(work); return -1; }
     enter(w,PH_SWAP);
@@ -522,8 +594,21 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
     }
     if (!exists) { Param empty={0}; write_param(meta,&empty); }
     if (writable) enter(w,PH_COPY);
-    if (writable && copy_tree(host,work)) {
+    Attachments *pending=NULL;
+    RuntimePreparePath prepare=NULL;
+#ifdef _WIN32
+    slots[slot].attachments=(Attachments){0};
+    if (writable && exists && !strcmp(dir->data,"0000") &&
+        (!strcmp(guest_title_id,"CUSA00562") || !strcmp(guest_title_id,"CUSA01607"))) {
+        pending=&slots[slot].attachments;
+        prepare=prepare_attachment_path;
+    }
+#endif
+    if (writable && copy_tree(host,work,pending)) {
         const int e=errno;
+#ifdef _WIN32
+        if (pending) discard_attachments(pending);
+#endif
         remove_tree(work);
         pthread_mutex_unlock(&lock);
         return mount_failed(why,ERR_INTERNAL,"cannot prepare it for writing",e);
@@ -545,7 +630,10 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
     snprintf(point,sizeof(point),"/savedata%d",slot&15);
     memcpy(result->point.data,point,strlen(point)+1);
     result->status=exists ? 0 : 1; /* CREATED */
-    if (runtime_file_mount(result->point.data,slots[slot].work)) {
+    if (runtime_file_mount_prepared(result->point.data,slots[slot].work,prepare,pending)) {
+#ifdef _WIN32
+        if (pending) discard_attachments(pending);
+#endif
         slots[slot].used=0;
         slots[slot].activity=NULL;
         if (writable) remove_tree(work);
@@ -617,7 +705,14 @@ static ABI int32_t save_mount2(const Mount2 *m, MountResult *result) {
 }
 static int slot_of(const MountPoint *point) {
     if (!point || strncmp(point->data,"/savedata",9)) return -1;
-    int slot=atoi(point->data+9);
+    /* A partial match would commit a slot without removing its path callback. */
+    const char *id=point->data+9;
+    if (*id<'0' || *id>'9') return -1;
+    int slot=*id-'0';
+    if (id[1]) {
+        if (slot!=1 || id[1]<'0' || id[1]>'9' || id[2]) return -1;
+        slot=10+id[1]-'0';
+    }
     return slot>=0 && slot<SLOTS && slots[slot].used ? slot : -1;
 }
 static void finish_save(uint64_t seq, const SaveTiming *t, int failed) {
@@ -632,8 +727,10 @@ static void finish_save(uint64_t seq, const SaveTiming *t, int failed) {
 static void print_save(const char *name, int committed, uint64_t seq, const SaveTiming *t, uint64_t mount_ms, uint64_t game_ms) {
     const int slowest=slowest_phase(t);
     const uint64_t total=phases_ms(t,0,PHASES-1);
-    char detail[340], reuse[48]="";
-    if (t->reused) snprintf(reuse,sizeof(reuse),", %llu reused",(unsigned long long)t->reused);
+    char detail[380], reuse[80]="";
+    if (t->deferred) snprintf(reuse,sizeof(reuse),", %llu reused (%llu without copying)",
+                              (unsigned long long)t->reused,(unsigned long long)t->deferred);
+    else if (t->reused) snprintf(reuse,sizeof(reuse),", %llu reused",(unsigned long long)t->reused);
     snprintf(detail,sizeof(detail),
              " (save data operation %llu: %llu ms, slowest %s %llu ms; mount %llu ms, game %llu ms, commit %llu ms, "
              "lock wait %llu ms; %llu files, %llu bytes%s)",
@@ -675,7 +772,7 @@ static ABI int32_t save_umount_untimed(const MountPoint *point) {
         game_ms=asked>=slots[slot].mounted_at ? asked-slots[slot].mounted_at : 0;
         runtime_file_unmount(point->data);
         writable=slots[slot].writable;
-        if (writable) committed=commit(slots[slot].host,slots[slot].work,&w);
+        if (writable) committed=commit(slots[slot].host,slots[slot].work,&w,&slots[slot].attachments);
         enter(&w,-1);
         if (writable && committed>=0) ++commits_done;
         snprintf(name,sizeof(name),"%s",slots[slot].name);
@@ -683,7 +780,7 @@ static ABI int32_t save_umount_untimed(const MountPoint *point) {
     }
     pthread_mutex_unlock(&lock);
     for (int i=0;i<PHASES;++i) total.ms[i]+=timing.ms[i];
-    total.files+=timing.files; total.bytes+=timing.bytes; total.reused+=timing.reused;
+    total.files+=timing.files; total.bytes+=timing.bytes; total.reused+=timing.reused; total.deferred+=timing.deferred;
     if (writable) finish_save(seq,&total,committed<0);
     release(w.a);
     runtime_thread_note_wait(NULL,0);

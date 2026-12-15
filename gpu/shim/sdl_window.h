@@ -49,6 +49,7 @@ public:
     bool IsOpen() const { return is_open.load(std::memory_order_relaxed); }
     /// Processes pending window events. Returns false once the user closed the window.
     bool PollEvents();
+    bool ReadCameraMouse(u8* x, u8* y) const;
     bool ReadGuidingMouse(float* yaw, float* pitch) const;
     bool ReadTouchMouse(float* x, float* y) const;
     /// Asks for the same shutdown as closing the window. Callable from any thread; false when already requested.
@@ -76,9 +77,14 @@ private:
     void UpdateDisplayRefresh();
     void UpdateCursor();
     void UpdateMouseInput();
-    bool TrackControllerEvent(const SDL_Event& event);
+    u32 TrackControllerEvent(const SDL_Event& event);
     std::unordered_map<u32, PadActivity> pad_activity; ///< window thread
     AlnCursor::State cursor; ///< window thread
+    AlnCursor::MouseActivityFilter prompt_motion;
+    bool camera_enabled = false; ///< wheel click toggles this for the current session
+    AlnCursor::MouseLook camera_motion;
+    struct CameraMouse { AlnCursor::Stick stick; u16 cross = 0; };
+    std::atomic<CameraMouse> mouse_camera{CameraMouse{}};
     static constexpr float kIdleMouseYaw = 360.0f;
     struct MouseAim { float yaw = kIdleMouseYaw, pitch = 0.0f; };
     std::atomic<MouseAim> mouse_aim{MouseAim{}};

@@ -313,9 +313,22 @@ void TestOptionsChoice() {
         CHECK(!aln_trace_imports(path.c_str()));
     }
     {
-        Session game("input-sensitivity.ini", "gyro_sensitivity=0\ntouch_sensitivity=125\n");
+        Session game("input-sensitivity.ini", "gyro_sensitivity=0\ntouch_sensitivity=125\nmouse_camera_sensitivity=75\n");
         Options options(game.values);
         CHECK(game.values.gyro_sensitivity == 100 && game.values.touch_sensitivity == 125);
+        CHECK(game.values.mouse_camera_sensitivity == 75);
+        CHECK(aln::IsValidSetting(AlnInput::MouseCameraKey, "150"));
+        CHECK(!aln::IsValidSetting(AlnInput::MouseCameraKey, "151"));
+        for (const bool camera : {false, true}) {
+            const std::string_view it = AlnInput::MouseModeNotice(camera, "it");
+            const std::string_view en = AlnInput::MouseModeNotice(camera, "en");
+            CHECK(it.find("rotellina") != it.npos && it.find(camera ? "saltare" : "trascina") != it.npos);
+            CHECK(en.find("wheel") != en.npos && en.find(camera ? "jump" : "drag") != en.npos);
+            CHECK(en == AlnInput::MouseModeNotice(camera, "fr"));
+        }
+        CHECK(!options.Choose(Id::MouseCameraSensitivity, "0").changed);
+        CHECK(options.Choose(Id::MouseCameraSensitivity, "150").changed && !options.RestartPending());
+        CHECK(game.values.mouse_camera_sensitivity == 150 && ValueOf("mouse_camera_sensitivity", game.path) == "150");
         CHECK(!options.Choose(Id::TouchSensitivity, "201").changed);
         CHECK(options.Choose(Id::GyroSensitivity, "50").changed && !options.RestartPending());
         CHECK(options.Choose(Id::TouchSensitivity, "200").changed && !options.RestartPending());
@@ -446,19 +459,21 @@ void TestTearawayControllerPrompts() {
     Session game("tearaway-prompts.ini", "controller_prompts=xbox\n");
     const std::string path = aln::Utf8(game.path);
     CHECK(aln_tearaway_pad_prompts_style(path.c_str()) == TEARAWAY_PAD_PROMPTS_AUTO);
-    CHECK(!tearaway_pad_prompts_use_xbox(TEARAWAY_PAD_PROMPTS_AUTO, 0));
-    CHECK(tearaway_pad_prompts_use_xbox(TEARAWAY_PAD_PROMPTS_AUTO, 1));
+    for (auto active : {TEARAWAY_PAD_PROMPTS_PLAYSTATION, TEARAWAY_PAD_PROMPTS_XBOX,
+                        TEARAWAY_PAD_PROMPTS_KEYBOARD, TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA}) {
+        CHECK(tearaway_prompt_style(TEARAWAY_PAD_PROMPTS_AUTO, active) == active);
+        CHECK(tearaway_prompt_style(TEARAWAY_PAD_PROMPTS_PLAYSTATION, active) == TEARAWAY_PAD_PROMPTS_PLAYSTATION);
+        CHECK(tearaway_prompt_style(TEARAWAY_PAD_PROMPTS_XBOX, active) == TEARAWAY_PAD_PROMPTS_XBOX);
+    }
 
     aln::LauncherSettings settings(game.path);
     settings.Set(aln::kTearawayControllerPromptsKey, aln::kPromptsXbox);
     CHECK(settings.Save());
     CHECK(aln_tearaway_pad_prompts_style(path.c_str()) == TEARAWAY_PAD_PROMPTS_XBOX);
-    CHECK(tearaway_pad_prompts_use_xbox(TEARAWAY_PAD_PROMPTS_XBOX, 0));
 
     settings.Set(aln::kTearawayControllerPromptsKey, aln::kPromptsPlayStation);
     CHECK(settings.Save());
     CHECK(aln_tearaway_pad_prompts_style(path.c_str()) == TEARAWAY_PAD_PROMPTS_PLAYSTATION);
-    CHECK(!tearaway_pad_prompts_use_xbox(TEARAWAY_PAD_PROMPTS_PLAYSTATION, 1));
 
     settings.Set(aln::kTearawayControllerPromptsKey, aln::kPromptsAuto);
     CHECK(settings.Save());

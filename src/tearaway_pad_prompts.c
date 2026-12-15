@@ -1,4 +1,5 @@
 #include "tearaway_pad_prompts.h"
+#include "tearaway_key_glyphs.h"
 #include "guest_hook.h"
 #include "runtime.h"
 
@@ -67,56 +68,89 @@ static const int32_t button_view[] = {
     MOVE(25,12), LINE(25,20), LINE(46,20), LINE(46,12), LINE(25,12),
 };
 
-enum { XBOX_GLYPH_BASE = 0xf400 };
+enum { XBOX_GLYPH_BASE = 0xf400, KEY_GLYPH_BASE = 0xf420, CAMERA_GLYPH_BASE = 0xf440 };
 static const struct {
     uint16_t original;
+    unsigned key;
     const int32_t *outline;
     size_t count;
 } glyphs[] = {
-#define GLYPH(character, path) {character, path, sizeof(path)/sizeof(*path)}
-    GLYPH(0xe130, button_lb), GLYPH(0xe131, button_lt), GLYPH(0xe132, button_ls),
-    GLYPH(0xe133, button_view), GLYPH(0xe134, button_rt), GLYPH(0xe135, button_rs),
-    GLYPH(0xe137, button_menu), GLYPH(0xe140, button_rb),
-    GLYPH(0xe167, face_y), GLYPH(0xe169, face_b), GLYPH(0xe16a, button_rb),
-    GLYPH(0xe16b, face_x), GLYPH(0xe16c, face_a), GLYPH(0xe16d, button_menu),
-    GLYPH(0xe16f, face_a),
+#define GLYPH(character, key, path) {character, ALN_KEY_##key, path, sizeof(path)/sizeof(*path)}
+    GLYPH(0xe130, L1, button_lb), GLYPH(0xe131, L2, button_lt), GLYPH(0xe132, L3, button_ls),
+    GLYPH(0xe133, R1, button_view), GLYPH(0xe134, R2, button_rt), GLYPH(0xe135, R3, button_rs),
+    GLYPH(0xe137, OPTIONS, button_menu), GLYPH(0xe140, TOUCHPAD_LEFT, button_rb),
+    GLYPH(0xe167, TRIANGLE, face_y), GLYPH(0xe169, CIRCLE, face_b), GLYPH(0xe16a, TOUCHPAD_LEFT, button_rb),
+    GLYPH(0xe16b, SQUARE, face_x), GLYPH(0xe16c, CROSS, face_a), GLYPH(0xe16d, OPTIONS, button_menu),
+    GLYPH(0xe16f, CROSS, face_a),
 #undef GLYPH
+    {0xe036, TEARAWAY_LEFT_STICK, button_ls, sizeof(button_ls)/sizeof(*button_ls)},
+    {0xe037, TEARAWAY_RIGHT_STICK, button_rs, sizeof(button_rs)/sizeof(*button_rs)},
+    /* The original directional symbols also describe an Xbox D-pad. */
+    {0xe028, TEARAWAY_DPAD, NULL, 0}, {0xe141, TEARAWAY_DPAD, NULL, 0},
+    {0xe142, ALN_KEY_DPAD_DOWN, NULL, 0}, {0xe143, ALN_KEY_DPAD_LEFT, NULL, 0},
+    {0xe144, ALN_KEY_DPAD_RIGHT, NULL, 0}, {0xe145, ALN_KEY_DPAD_UP, NULL, 0},
 };
 enum { GLYPH_COUNT = sizeof(glyphs)/sizeof(*glyphs) };
+_Static_assert(GLYPH_COUNT<=32,"Each prompt family has 32 cache keys");
+static TearawayKeyGlyphs keyboard;
 
 typedef struct { void *data; uint64_t count; } GuestVector;
 typedef void (ABI *DecodeOutline)(const int32_t *, const int32_t *, GuestVector *, GuestVector *);
 static DecodeOutline decode_outline;
 static TearawayPadPromptStyle prompt_style;
-static _Thread_local int xbox_for_text;
+static _Thread_local TearawayPadPromptStyle text_style;
 
 static ABI void begin_text(GuestRegs *regs) {
     (void)regs;
-    xbox_for_text = tearaway_pad_prompts_use_xbox(prompt_style, runtime_pad_player_one_xbox());
+    text_style = tearaway_prompt_style(prompt_style, runtime_pad_auto_prompts());
 }
 
 static ABI void select_glyph(GuestRegs *regs) {
     const uint16_t code = (uint16_t)regs->rax;
-    if (!xbox_for_text || code < 0xe130 || code > 0xe16f) return;
+    if (text_style == TEARAWAY_PAD_PROMPTS_PLAYSTATION || code < 0xe028 || code > 0xe16f) return;
     for (size_t i = 0; i < GLYPH_COUNT; ++i) {
         if (glyphs[i].original != code) continue;
-        regs->rax = XBOX_GLYPH_BASE + i;
+        const unsigned key = glyphs[i].key;
+        if (text_style == TEARAWAY_PAD_PROMPTS_XBOX) {
+            if (glyphs[i].outline) regs->rax = XBOX_GLYPH_BASE + i;
+        } else if (text_style == TEARAWAY_PAD_PROMPTS_KEYBOARD_CAMERA && key == ALN_KEY_CROSS && keyboard.camera_cross.count) {
+            regs->rax = CAMERA_GLYPH_BASE + i;
+        } else if (keyboard.keys[key].count) {
+            regs->rax = KEY_GLYPH_BASE + i;
+        }
         return;
     }
 }
 
+/* Don't intercept unrelated private-use characters in the same font. */
+static unsigned prompt_index(uint16_t code) {
+    const unsigned index = code & 31;
+    const unsigned base = code - index;
+    if (index >= GLYPH_COUNT) return GLYPH_COUNT;
+    if (base == XBOX_GLYPH_BASE && glyphs[index].outline) return index;
+    if (base == KEY_GLYPH_BASE && keyboard.keys[glyphs[index].key].count) return index;
+    if (base == CAMERA_GLYPH_BASE && glyphs[index].key == ALN_KEY_CROSS && keyboard.camera_cross.count) return index;
+    return GLYPH_COUNT;
+}
+
 static ABI void original_advance(GuestRegs *regs) {
-    const unsigned index = (uint16_t)regs->rsi - XBOX_GLYPH_BASE;
+    const unsigned index = prompt_index((uint16_t)regs->rsi);
     if (index < GLYPH_COUNT) regs->rsi = glyphs[index].original;
 }
 
-static ABI void xbox_outline(GuestRegs *regs) {
-    const unsigned index = (uint16_t)regs->rsi - XBOX_GLYPH_BASE;
+static ABI void prompt_outline(GuestRegs *regs) {
+    const uint16_t code = (uint16_t)regs->rsi;
+    const unsigned index = prompt_index(code);
     if (index >= GLYPH_COUNT) return;
     GuestVector *points = (GuestVector *)(uintptr_t)regs->rdx;
     GuestVector *contours = (GuestVector *)(uintptr_t)regs->rcx;
-    const int32_t *outline = glyphs[index].outline;
-    decode_outline(outline, outline + glyphs[index].count, points, contours);
+    if (code < KEY_GLYPH_BASE) {
+        const int32_t *outline = glyphs[index].outline;
+        decode_outline(outline, outline + glyphs[index].count, points, contours);
+    } else {
+        const TearawayKeyGlyph *key = code >= CAMERA_GLYPH_BASE ? &keyboard.camera_cross : &keyboard.keys[glyphs[index].key];
+        decode_outline(key->path, key->path + key->count, points, contours);
+    }
     regs->rax = points->count && contours->count;
     regs->skip = 1;
 }
@@ -129,8 +163,8 @@ typedef struct {
     GuestHook hooks[HOOK_COUNT];
 } PadPromptSites;
 
-/* Each version shares the same text renderer between EU and USA. Prepare and draw use the Xbox
- * outline cache key, while the advance hook keeps the original character spacing. */
+/* EU and USA share each version's text renderer. Keep separate outline cache keys
+ * for each input mode, but always use the original character spacing. */
 static const PadPromptSites sites[] = {
     {
         {0xf5c050, 0x636650}, 0x242eb0,
@@ -140,7 +174,7 @@ static const PadPromptSites sites[] = {
             {"prepare glyph", 0x55cf4b, 5, {0x89,0xc1,0x83,0xc9,0x20}, select_glyph},
             {"draw glyph", 0x55c50a, 8, {0x66,0x41,0x89,0xc6,0x41,0x0f,0xb7,0xc6}, select_glyph},
             {"advance width", 0x243440, 7, {0x48,0x8b,0x07,0xc5,0xf8,0x57,0xc0}, original_advance},
-            {"build outline", 0x55c098, 5, {0xe8,0x33,0x73,0xce,0xff}, xbox_outline},
+            {"build outline", 0x55c098, 5, {0xe8,0x33,0x73,0xce,0xff}, prompt_outline},
         },
     },
     {
@@ -151,7 +185,7 @@ static const PadPromptSites sites[] = {
             {"prepare glyph", 0x54e29b, 5, {0x89,0xc1,0x83,0xc9,0x20}, select_glyph},
             {"draw glyph", 0x54d84a, 8, {0x44,0x0f,0xb7,0xf0,0x41,0x83,0xfe,0x20}, select_glyph},
             {"advance width", 0x23d490, 7, {0x48,0x8b,0x07,0xc5,0xf8,0x57,0xc0}, original_advance},
-            {"build outline", 0x54d402, 5, {0xe8,0x19,0x00,0xcf,0xff}, xbox_outline},
+            {"build outline", 0x54d402, 5, {0xe8,0x19,0x00,0xcf,0xff}, prompt_outline},
         },
     },
 };
@@ -181,6 +215,7 @@ void tearaway_pad_prompts_install(uint8_t *image, uint64_t size, uint64_t entry,
     }
     decode_outline = (DecodeOutline)(image + build->decoder);
     prompt_style = style;
+    if (style == TEARAWAY_PAD_PROMPTS_AUTO) tearaway_build_key_glyphs(&keyboard, runtime_pad_prompt_bindings());
     const char *name = "Auto";
     if (style == TEARAWAY_PAD_PROMPTS_XBOX) name = "Xbox";
     if (style == TEARAWAY_PAD_PROMPTS_PLAYSTATION) name = "PlayStation";

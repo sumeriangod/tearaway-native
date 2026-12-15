@@ -2,6 +2,8 @@
  * imports: the URI parser and builder round trip, the web browser dialog, the main module's name, the silent microphone,
  * and the sign-in question answered No after the PSN signed-out error. */
 #include "runtime.h"
+#include "tearaway_key_glyphs.h"
+#include <SDL3/SDL_scancode.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -31,7 +33,63 @@ static void round_trip(UriParse parse, UriBuild build, const char *uri, const ch
     CHECK(build(out, NULL, require - 1, &e, 0xff) == (int32_t)0x80431022); /* OUT_OF_MEMORY: no room for the NUL */
     CHECK(build(out, &require, sizeof(out), &e, 0xff) == 0 && !strcmp(out, expected));
 }
+static void check_key(const TearawayKeyGlyph *g) {
+    CHECK(g->count>0 && g->count<=sizeof(g->path)/sizeof(*g->path) && g->count%3==0);
+    int x=0,y=0;
+    for (size_t i=0;i<g->count;i+=3) {
+        CHECK(g->path[i]==0 || g->path[i]==1);
+        CHECK(g->path[i+1]>=0 && g->path[i+1]<=5700);
+        CHECK(g->path[i+2]>=0 && g->path[i+2]<=4200);
+        if (g->path[i]==0) {
+            if (i) CHECK(x==g->path[i-2] && y==g->path[i-1]);
+            x=g->path[i+1]; y=g->path[i+2];
+        }
+    }
+    if (g->count) CHECK(x==g->path[g->count-2] && y==g->path[g->count-1]);
+}
+
+static void test_key_prompts(void) {
+    AlnKeyMap bindings;
+    aln_keys_defaults(&bindings);
+    static TearawayKeyGlyphs defaults, custom;
+    tearaway_build_key_glyphs(&defaults,&bindings);
+    for (int i=ALN_KEY_LEFT_STICK_UP;i<=ALN_KEY_TOUCHPAD_LEFT;++i) check_key(&defaults.keys[i]);
+    for (int i=TEARAWAY_LEFT_STICK;i<=TEARAWAY_DPAD;++i) check_key(&defaults.keys[i]);
+    check_key(&defaults.camera_cross);
+    CHECK(memcmp(&defaults.camera_cross,&defaults.keys[ALN_KEY_CROSS],sizeof(TearawayKeyGlyph)));
+    CHECK(aln_keys_apply(&bindings,"key_r2","g"));
+    CHECK(aln_keys_apply(&bindings,"key_cross","v"));
+    CHECK(aln_keys_apply(&bindings,"key_circle","rshift"));
+    CHECK(aln_keys_apply(&bindings,"key_triangle","lctrl"));
+    CHECK(aln_keys_apply(&bindings,"key_touchpad_left","up"));
+    CHECK(aln_keys_apply(&bindings,"key_left_stick_up","y"));
+    CHECK(aln_keys_apply(&bindings,"key_dpad_down","down"));
+    tearaway_build_key_glyphs(&custom,&bindings);
+    for (int i=ALN_KEY_CROSS;i<=ALN_KEY_TOUCHPAD_LEFT;++i) {
+        check_key(&custom.keys[i]);
+        CHECK((memcmp(&defaults.keys[i],&custom.keys[i],sizeof(TearawayKeyGlyph))!=0)==
+              (bindings.scancode[i]!=aln_key_actions[i].default_scancode));
+    }
+    check_key(&custom.camera_cross);
+    for (int i=TEARAWAY_LEFT_STICK;i<=TEARAWAY_DPAD;++i) {
+        check_key(&custom.keys[i]);
+        CHECK((memcmp(&custom.keys[i],&defaults.keys[i],sizeof(TearawayKeyGlyph))!=0)==(i!=TEARAWAY_RIGHT_STICK));
+    }
+    CHECK(memcmp(&custom.camera_cross,&defaults.camera_cross,sizeof(TearawayKeyGlyph)));
+    /* A player can assign any named SDL key, including punctuation, modifiers
+     * and keypad keys. Exercise long labels as well as the defaults. */
+    for (int code=1;code<SDL_SCANCODE_COUNT;++code) {
+        if (!aln_key_bindable(code)) continue;
+        bindings.scancode[ALN_KEY_CROSS]=code;
+        for (int i=ALN_KEY_LEFT_STICK_UP;i<=ALN_KEY_LEFT_STICK_RIGHT;++i) bindings.scancode[i]=code;
+        tearaway_build_key_glyphs(&custom,&bindings);
+        CHECK(custom.camera_cross.count && custom.keys[ALN_KEY_CROSS].count);
+        CHECK(custom.keys[TEARAWAY_LEFT_STICK].count==4*custom.keys[ALN_KEY_CROSS].count);
+    }
+}
+
 int main(void) {
+    test_key_prompts();
     runtime_start(1);
     UriParse parse = (UriParse)resolve("IWalAn-guFs#libSceHttp", "sceHttpUriParse");
     UriBuild build = (UriBuild)resolve("5LZA+KPISVA#libSceHttp", "sceHttpUriBuild");

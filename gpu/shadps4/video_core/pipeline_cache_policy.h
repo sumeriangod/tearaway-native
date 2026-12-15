@@ -449,6 +449,34 @@ auto BuildGamePipeline(BuildGate& gate, Make&& make, Pause&& pause_warmup, Fatal
 
 enum class PipelineStartup { Background, OnDemand };
 
+// On rotating media even a complete store can compete with the first level and save loads.
+constexpr const char* StartupWaitReason(bool catalog_update, bool seek_penalty, bool incomplete) {
+    if (catalog_update) {
+        return "catalog update";
+    }
+    if (seek_penalty) {
+        return "HDD cache";
+    }
+    return incomplete ? "incomplete driver cache" : nullptr;
+}
+
+// Files learned during play are welcome, but cannot take the place of a missing
+// catalog entry. Legacy stores have only a catalog digest and no inventory.
+inline bool CoversCatalog(std::span<const std::string> files, std::span<const std::string> expected,
+                          std::size_t shaders, std::size_t pipelines) {
+    std::size_t meta = 0, spv = 0, keys = 0;
+    std::unordered_set<std::string_view> present;
+    present.reserve(files.size());
+    for (const auto& file : files) {
+        present.emplace(file);
+        meta += file.ends_with(".meta");
+        spv += file.ends_with(".spv");
+        keys += file.ends_with(".key");
+    }
+    return meta >= shaders && spv >= shaders && keys >= pipelines &&
+           std::ranges::all_of(expected, [&](const auto& name) { return present.contains(name); });
+}
+
 /// ALN_PIPELINE_ON_DEMAND: any non-empty value but "0" skips the background warm-up.
 inline bool PipelineOnDemandRequested(const char* env_value) {
     return env_value && *env_value && std::strcmp(env_value, "0") != 0;
@@ -755,6 +783,16 @@ public:
     [[nodiscard]] std::size_t Size() const {
         std::shared_lock lock{mutex};
         return entries.size();
+    }
+
+    // Several game pipeline keys can refer to the same driver binary. A file count
+    // cannot tell us whether the files referenced by this GPU's index survived.
+    template <typename Present>
+    [[nodiscard]] bool HasAllBinaries(Present&& present) const {
+        std::shared_lock lock{mutex};
+        return enabled && !entries.empty() && std::ranges::all_of(entries, [&](const auto& entry) {
+            return present(entry.second);
+        });
     }
 
     [[nodiscard]] bool Dirty() const {

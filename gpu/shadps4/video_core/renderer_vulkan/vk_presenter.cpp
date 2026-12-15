@@ -179,19 +179,20 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
                 std::printf("Pipeline startup: ALN_PIPELINE_ON_DEMAND set, no background warm-up\n");
             }
             cache.StartOnDemand();
+            return;
         }
+    } else if (!cache.StartBackgroundWarmUp()) {
+        // Without pipeline binaries, a store that cannot read concurrently loads synchronously.
+        show_loading(0, 0);
+        cache.WarmUp(show_loading);
+        AlnOverlay::SetLoading(false, 0, 0);
         return;
     }
 
-    // Without pipeline binaries the cached pipelines load while the game runs (a corner note shows
-    // the progress); when that cannot start, a loading screen shows the warm-up instead of a black window.
-    if (cache.StartBackgroundWarmUp()) {
-        return;
+    // Both worker paths must publish the full HDD cache before entering the game.
+    if (cache.WaitForStartupWarmUp(show_loading)) {
+        AlnOverlay::SetLoading(false, 0, 0);
     }
-    show_loading(0, 0);
-    cache.WarmUp(show_loading);
-    AlnOverlay::SetLoading(false, 0, 0);
-
 }
 
 Presenter::~Presenter() {

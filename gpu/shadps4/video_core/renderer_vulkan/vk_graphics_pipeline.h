@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 
 #include <boost/container/static_vector.hpp>
 #include <xxhash.h>
@@ -58,6 +59,11 @@ struct GraphicsPipelineKey {
         AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
         u32 depth_clip_enable : 1;
     };
+#ifdef _WIN64
+    // The disk key and its hash include the final four bytes. Give them a name so
+    // memberwise copies and robin-map moves preserve them even in reused storage.
+    u32 reserved_tail;
+#endif
 
     GraphicsPipelineKey() {
         std::memset(this, 0, sizeof(*this));
@@ -70,6 +76,11 @@ struct GraphicsPipelineKey {
     void Serialize(Serialization::Archive& ar) const;
     bool Deserialize(Serialization::Archive& ar);
 };
+
+#ifdef _WIN64
+static_assert(offsetof(GraphicsPipelineKey, reserved_tail) == 348 && sizeof(GraphicsPipelineKey) == 352,
+              "Preserve the serialized Win64 graphics pipeline key");
+#endif
 
 class GraphicsPipeline : public Pipeline {
 public:

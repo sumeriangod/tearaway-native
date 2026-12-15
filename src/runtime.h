@@ -182,6 +182,9 @@ void runtime_file_report(void);
 void runtime_file_configure(const char *app0, const char *user);
 void runtime_file_voice_fallback(const char *locale);
 int runtime_file_mount(const char *guest, const char *host);
+/* Called during path resolution under the mount lock. Must not call back into the guest filesystem. */
+typedef int (*RuntimePreparePath)(void *context, const char *suffix);
+int runtime_file_mount_prepared(const char *guest, const char *host, RuntimePreparePath prepare, void *context);
 void runtime_file_unmount(const char *guest);
 typedef struct {
     uint64_t offset, size;
