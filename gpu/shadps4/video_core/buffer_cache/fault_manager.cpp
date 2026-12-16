@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+
 #include "common/div_ceil.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/fault_manager.h"
@@ -93,25 +95,37 @@ void FaultManager::ProcessFaultBuffer() {
     const u32 offset = current_area * PageFaultAreaSize;
     u8* mapped = download_buffer.mapped_data.data() + offset;
     std::memset(mapped, 0, PageFaultAreaSize);
+    download_buffer.Flush(offset, PageFaultAreaSize);
 
     const vk::BufferMemoryBarrier2 pre_barrier = {
         .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
         .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
         .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderRead,
+        .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
         .buffer = fault_buffer.Handle(),
         .offset = 0,
         .size = fault_buffer_size,
     };
-    const vk::BufferMemoryBarrier2 post_barrier = {
-        .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-        .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
-        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
-        .dstAccessMask = vk::AccessFlagBits2::eShaderWrite,
-        .buffer = fault_buffer.Handle(),
-        .offset = 0,
-        .size = fault_buffer_size,
-    };
+    const std::array<vk::BufferMemoryBarrier2, 2> post_barriers = {{
+        {
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+            .buffer = fault_buffer.Handle(),
+            .offset = 0,
+            .size = fault_buffer_size,
+        },
+        {
+            .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
+            .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+            .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+            .buffer = download_buffer.Handle(),
+            .offset = offset,
+            .size = PageFaultAreaSize,
+        },
+    }};
     const vk::DescriptorBufferInfo fault_buffer_info = {
         .buffer = fault_buffer.Handle(),
         .offset = 0,
@@ -157,14 +171,20 @@ void FaultManager::ProcessFaultBuffer() {
 
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .dependencyFlags = vk::DependencyFlagBits::eByRegion,
-        .bufferMemoryBarrierCount = 1,
-        .pBufferMemoryBarriers = &post_barrier,
+        .bufferMemoryBarrierCount = static_cast<u32>(post_barriers.size()),
+        .pBufferMemoryBarriers = post_barriers.data(),
     });
 
-    scheduler.DeferOperation([this, mapped, area = current_area] {
+    scheduler.DeferOperation([this, mapped, offset, area = current_area] {
+        download_buffer.Invalidate(offset, PageFaultAreaSize);
         fault_ranges.Clear();
         const u64* fault_buf = std::bit_cast<const u64*>(mapped);
-        const u32 fault_count = fault_buf[0];
+        // Entry zero is the counter; excess requests stay in the bitmap for the next pass.
+        const u32 fault_count = std::min<u64>(fault_buf[0], MaxPageFaults - 1);
+        if (fault_buf[0] >= MaxPageFaults) {
+            LOG_WARNING(Render_Vulkan, "GPU page fault readback full ({} requests, {} entries); "
+                                      "remaining requests will be retried", fault_buf[0], fault_count);
+        }
         for (u32 i = 1; i <= fault_count; ++i) {
             fault_ranges.Add(fault_buf[i], sparse_pagesize);
             LOG_INFO(Render_Vulkan, "Accessed non-GPU cached memory at {:#x}", fault_buf[i]);

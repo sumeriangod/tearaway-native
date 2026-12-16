@@ -41,7 +41,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 21u; // Up to 20 surface layers per texture array.
+static constexpr u32 ShaderBinaryVersion = 22u; // Rebuild after image-footprint and DMA fault-bit fixes.
 static constexpr u32 ShaderMetaVersion = 13u; // Surface layers and dynamic constant table bases.
 static constexpr u32 PipelineKeyVersion = 11u; // Catalog keys are remapped to the rebuilt shader modules.
 static constexpr size_t MaxStoredPermutations = 32;

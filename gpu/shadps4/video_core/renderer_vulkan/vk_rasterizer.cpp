@@ -2630,10 +2630,11 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                      reinterpret_cast<const void*>(vsharp.base_address),
                                      memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
             }
-            if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+            const u64 size = vsharp.base_address == 0 ? 0 :
+                memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
+            if (size == 0) {
                 buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
             } else {
-                const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 if (size != vsharp.GetSize()) {
                     LOG_ERROR(Render, "Clamped size from {} to {} for stage {:#x}",
                               vsharp.GetSize(), size, stage.pgm_hash);
@@ -3945,6 +3946,9 @@ const char* Rasterizer::ImageSharpRejectReason(const AmdGpu::Image& tsharp, bool
         return "implausibly large";
     }
     const VideoCore::ImageInfo info{tsharp, Shader::ImageResource{.is_depth = is_depth}};
+    if (info.guest_size == 0) {
+        return "empty or unrepresentable guest footprint";
+    }
     // Junk slots often decode as a tiny face with hundreds of layers or slices (Tearaway: 178 junk arrays with faces
     // from 4x5 to 520x52 and up to 1873 layers, 7 junk volumes up to 6152 slices). Real small images that are deep
     // have a power-of-two face of at least 64 texels (Resogun's 128x128x1536 volume, Matterfall's 33 cube array).

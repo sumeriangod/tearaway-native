@@ -50,6 +50,18 @@ find_package(SDL3 REQUIRED CONFIG)
 find_package(PNG REQUIRED)
 find_program(GLSLANG_COMPILER NAMES glslang glslangValidator REQUIRED)
 
+# Opt-in hardware test of overflow/retry in the production page-fault collector.
+set(FAULT_BUFFER_TEST_SPV "${CMAKE_CURRENT_BINARY_DIR}/fault_buffer_test.spv")
+add_custom_command(OUTPUT "${FAULT_BUFFER_TEST_SPV}"
+    COMMAND "${GLSLANG_COMPILER}" -V --target-env vulkan1.2 -o "${FAULT_BUFFER_TEST_SPV}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/host_shaders/fault_buffer_process.comp"
+    DEPENDS shadps4/video_core/host_shaders/fault_buffer_process.comp VERBATIM)
+add_executable(tearaway-fault-buffer-tests EXCLUDE_FROM_ALL
+    ../tests/fault_buffer_vulkan_tests.c "${FAULT_BUFFER_TEST_SPV}")
+target_link_libraries(tearaway-fault-buffer-tests PRIVATE Vulkan::Vulkan)
+target_compile_definitions(tearaway-fault-buffer-tests PRIVATE
+    FAULT_BUFFER_TEST_SPV="${FAULT_BUFFER_TEST_SPV}")
+
 # MSYS2 has no magic_enum, miniz or VMA CMake packages: the fetched sources and header are used.
 add_library(magic_enum INTERFACE)
 target_include_directories(magic_enum INTERFACE third_party/magic_enum/include third_party/magic_enum/include/magic_enum)

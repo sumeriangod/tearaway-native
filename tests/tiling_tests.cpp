@@ -8,6 +8,7 @@
 #include "video_core/amdgpu/resource.h"
 #include "video_core/amdgpu/tiling.h"
 #include "video_core/texture_cache/image_info.h"
+#include "video_core/texture_cache/tile.h"
 
 namespace {
 
@@ -247,6 +248,67 @@ void TestAltTileFollowsDescriptor() {
     CHECK(VideoCore::ImageInfo(image, resource).alt_tile);
 }
 
+void TestLargeTextureFootprints() {
+    constexpr size_t half_gib = size_t{512} * 1024 * 1024;
+    constexpr size_t four_gib = size_t{4} * 1024 * 1024 * 1024;
+    const auto macro = VideoCore::ImageSizeMacroTiled(8192, 8192, 1, 64, 1,
+                                                     TileMode::Depth2DThin64, 0, false);
+    const auto micro = VideoCore::ImageSizeMicroTiled(8192, 8192, 1, 64, 1);
+    const auto linear = VideoCore::ImageSizeLinearAligned(65536, 65536, 8, 1);
+    CHECK(std::get<2>(macro) == half_gib);
+    CHECK(std::get<2>(micro) == half_gib);
+    CHECK(std::get<2>(linear) == four_gib);
+
+    const auto ordinary = VideoCore::ImageSizeMacroTiled(2048, 2048, 1, 32, 1,
+                                                        TileMode::Depth2DThin64, 0, false);
+    CHECK(std::get<2>(ordinary) == size_t{16} * 1024 * 1024);
+}
+
+void TestImageFootprintLimits() {
+    AmdGpu::Image descriptor{};
+    descriptor.width = 4439;
+    descriptor.height = 4695;
+    descriptor.pitch = 10901;
+    descriptor.data_format = u64(AmdGpu::DataFormat::Format32_32);
+    descriptor.num_format = u64(AmdGpu::NumberFormat::Unorm);
+    descriptor.tiling_index = u64(TileMode::Depth2DThin64);
+    descriptor.pow2pad = 1;
+    descriptor.type = u64(AmdGpu::ImageType::Color2D);
+    VideoCore::ImageInfo info{descriptor, Shader::ImageResource{}};
+    constexpr u32 half_gib = 512u * 1024 * 1024;
+    CHECK(info.pitch == 8192);
+    CHECK(info.guest_size == half_gib && info.mips_layout[0].size == half_gib);
+
+    info.resources.layers = 7;
+    info.UpdateSize();
+    CHECK(info.guest_size == u32{7} * half_gib);
+    info.resources.layers = 8;
+    info.UpdateSize();
+    CHECK(info.guest_size == 0 && info.mips_layout[0].size == 0);
+
+    // Each mip fits on its own, but their sum exceeds the 32-bit guest footprint.
+    info.resources.layers = 7;
+    info.resources.levels = 2;
+    info.UpdateSize();
+    CHECK(info.guest_size == 0 && info.mips_layout[0].size == 0);
+}
+
+void TestPaperSpriteArrayFootprint() {
+    AmdGpu::Image descriptor{};
+    descriptor.width = 31;
+    descriptor.height = 31;
+    descriptor.pitch = 31;
+    descriptor.depth = 2163;
+    descriptor.data_format = u64(AmdGpu::DataFormat::Format8_8_8_8);
+    descriptor.num_format = u64(AmdGpu::NumberFormat::Unorm);
+    descriptor.tiling_index = u64(TileMode::Thin1DThin);
+    descriptor.type = u64(AmdGpu::ImageType::Color2DArray);
+    const VideoCore::ImageInfo info{descriptor, Shader::ImageResource{}};
+    CHECK(descriptor.NumLayers() == 2164);
+    CHECK(info.resources.layers == VideoCore::MaxHostImageLayers);
+    CHECK(info.guest_size == 32u * 32 * 4 * VideoCore::MaxHostImageLayers);
+}
+
 } // namespace
 
 int main() {
@@ -255,6 +317,9 @@ int main() {
     TestGameAddresses();
     TestDetileStaysInBounds();
     TestAltTileFollowsDescriptor();
+    TestLargeTextureFootprints();
+    TestImageFootprintLimits();
+    TestPaperSpriteArrayFootprint();
     std::printf("%d checks, %d failed\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

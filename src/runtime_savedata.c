@@ -510,10 +510,17 @@ static int commit(const char *host, const char *work, Stopwatch *w, Attachments 
     return 0;
 }
 
-static void write_param(const char *meta, const Param *p) {
-    char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
+static int write_metadata(const char *meta, const char *name, const void *data, size_t size) {
+    /* Imported saves can contain the slot data without its metadata folder. */
+    if (!is_dir(meta) && make_dirs(meta)) return -1;
+    char path[700]; snprintf(path,sizeof(path),"%s/%s",meta,name);
+    return write_file_atomic(path,data,size);
+}
+static int write_param(const char *meta, const Param *p) {
     Param copy=*p; copy.mtime=time(NULL);
-    if (write_file_atomic(path,&copy,sizeof(copy))) printf("Save: cannot write %s\n",path);
+    int result=write_metadata(meta,"param.bin",&copy,sizeof(copy));
+    if (result) printf("Save: cannot write %s/param.bin\n",meta);
+    return result;
 }
 static int read_param(const char *meta, Param *p) {
     char path[700]; snprintf(path,sizeof(path),"%s/param.bin",meta);
@@ -830,9 +837,9 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     case 4: if (size<4) goto bad; memcpy(&p.user_param,buffer,4); break;
     default: goto bad;
     }
-    write_param(slots[slot].meta,&p);
+    int32_t result=write_param(slots[slot].meta,&p) ? ERR_INTERNAL : 0;
     pthread_mutex_unlock(&lock);
-    return 0;
+    return result;
 bad:
     pthread_mutex_unlock(&lock);
     return ERR_PARAMETER;
@@ -843,10 +850,8 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
     pthread_mutex_lock(&lock);
     int slot=slot_of(point);
     int32_t r=ERR_NOT_MOUNTED;
-    if (slot>=0) {
-        char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta);
-        r=write_file_atomic(path,icon->buffer,icon->data_size) ? ERR_INTERNAL : 0;
-    }
+    if (slot>=0)
+        r=write_metadata(slots[slot].meta,"icon0.png",icon->buffer,icon->data_size) ? ERR_INTERNAL : 0;
     pthread_mutex_unlock(&lock);
     return r;
 }

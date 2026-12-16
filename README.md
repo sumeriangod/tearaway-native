@@ -6,13 +6,13 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.8
+## What's new in v0.2.9
 
-- Removed unused controller graphics, menu data and status strings inherited from an earlier project.
-- Tearaway's automatic Xbox, PlayStation and keyboard/mouse prompts still use the same controls. No extra software or setup is needed.
-- Existing saves, settings and compatible shader caches carry over. Update to this version if you installed an earlier build.
+- The 1.04 catalog precompiles 254 more shader variants and 630 more Vulkan pipelines before gameplay. The first launch after updating rebuilds the shader cache.
+- Fixed GPU memory tracking for texture sizes and concurrent graphics memory accesses.
+- Fixed saving after importing a profile whose metadata directory was missing.
 
-[Windows v0.2.8 release notes](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.2.9 release notes](docs/releases/v0.2.9.md) · [v0.2.8](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 

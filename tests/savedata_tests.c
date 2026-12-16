@@ -177,6 +177,35 @@ static void test_create_commit_overwrite(void) {
     CHECK(save_umount(&r.point) == 0 && no_leftovers(user_a));
 }
 
+static void test_imported_save_metadata(void) {
+    MountResult r;
+    char host[700], data[700], text[64];
+    unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
+    use_profile(user_a);
+    save_path(user_a, "imported", host, sizeof(host));
+    save_path(user_a, "imported/savedata.dat", data, sizeof(data));
+    CHECK(make_dir(host) == 0);
+    write_text(data, "imported progress");
+
+    CHECK(mount_save("imported", MODE_RDONLY, &r) == 0 && r.status == 0);
+    CHECK(runtime_savedata_param(1, "imported", param) == -1);
+    CHECK(save_umount(&r.point) == 0);
+
+    CHECK(mount_save("imported", MODE_RDWR, &r) == 0 && r.status == 0);
+    const char title[] = "Imported save";
+    CHECK(save_set_param(&r.point, 1, title, strlen(title)) == 0);
+    CHECK(save_umount(&r.point) == 0);
+    CHECK(runtime_savedata_param(1, "imported", param) == 0 &&
+          !strcmp((const char *)param, title));
+    read_text(data, text, sizeof(text));
+    CHECK(!strcmp(text, "imported progress"));
+    CHECK(no_leftovers_of(user_a, "imported"));
+
+    const DirName dir = {"imported"};
+    const Delete request = {.user = 1, .dir = &dir};
+    CHECK(save_delete(&request) == 0);
+}
+
 #ifdef _WIN32
 /* A metadata-only mount must not reset either alternating profile's timestamp.
    The more recent profile can be less than a second ahead of the other one. */
@@ -1151,6 +1180,7 @@ int main(void) {
     }
     CHECK(init(NULL) == 0);
     test_create_commit_overwrite();
+    test_imported_save_metadata();
 #ifdef _WIN32
     test_profile_write_times();
 #endif

@@ -156,6 +156,42 @@ struct ComputeShader {
     }
 };
 
+std::vector<u32> EmitDmaFaultProbe() {
+    ComputeShader shader;
+    shader.Block();
+    shader.program.syntax_list.push_back(Node{.type = Node::Type::Return});
+    shader.program.post_order_blocks.assign(shader.program.blocks.rbegin(), shader.program.blocks.rend());
+    shader.info.buffers.clear();
+    shader.info.uses_dma = true;
+    shader.info.buffers.push_back({.used_types = IR::Type::U64,
+                                   .buffer_type = BufferType::BdaPagetable,
+                                   .is_written = true});
+    shader.info.buffers.push_back({.used_types = IR::Type::U32,
+                                   .buffer_type = BufferType::FaultBuffer,
+                                   .is_written = true});
+    shader.profile.supported_spirv = 0x00010500;
+    shader.profile.support_int64 = true;
+    shader.profile.sparse_page_shift = 16;
+    Backend::Bindings bindings{};
+    return Backend::SPIRV::EmitSPIRV(shader.profile, shader.runtime, shader.program, bindings);
+}
+
+void DmaFaultBitmapWriteIsAtomic() {
+    const auto spirv = EmitDmaFaultProbe();
+    CHECK(spirv.size() > 5 && spirv[0] == spv::MagicNumber);
+    size_t atomic_ors = 0;
+    for (size_t i = 5; i < spirv.size();) {
+        const size_t words = spirv[i] >> 16;
+        if (words == 0 || words > spirv.size() - i) {
+            CHECK(false);
+            break;
+        }
+        atomic_ors += spv::Op(spirv[i] & 0xffff) == spv::Op::OpAtomicOr;
+        i += words;
+    }
+    CHECK(atomic_ors == 1);
+}
+
 size_t Barriers(const IR::Block* block) {
     size_t count = 0;
     for (const IR::Inst& inst : *block) {
@@ -943,6 +979,13 @@ static void PhiSelectingConstantsKeepsReadLaneSubgroupLocal() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view{argv[1]} == "--dump-dma-fault-spirv") {
+        const auto spirv = EmitDmaFaultProbe();
+        std::ofstream file{argv[2], std::ios::binary};
+        file.write(reinterpret_cast<const char*>(spirv.data()),
+                   static_cast<std::streamsize>(spirv.size() * sizeof(u32)));
+        return file.good() ? 0 : 1;
+    }
     if (argc == 3 && std::string_view{argv[1]} == "--dump-spirv") {
         DumpProbeShaders(argv[2]);
         std::printf("dumped probe shaders\n");
@@ -968,6 +1011,7 @@ int main(int argc, char** argv) {
     NativeSubgroup64LowersMaskedBitCountWithoutBarriers();
     BallotAndReadLaneAfterReconvergence();
     PhiSelectingConstantsKeepsReadLaneSubgroupLocal();
+    DmaFaultBitmapWriteIsAtomic();
     ReportAppendIdiomStaysSafe();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
+
 #include "common/assert.h"
 #include "common/div_ceil.h"
 #include "core/libraries/videoout/buffer.h"
@@ -170,8 +172,9 @@ void ImageInfo::UpdateSize() {
         }
 
         auto& mip_info = mips_layout[mip];
+        size_t slice_size = 0;
         if (array_mode == AmdGpu::ArrayMode::ArrayLinearAligned) {
-            std::tie(mip_info.pitch, mip_info.height, mip_info.size) =
+            std::tie(mip_info.pitch, mip_info.height, slice_size) =
                 ImageSizeLinearAligned(mip_w, mip_h, num_bits, num_samples);
         } else if (array_mode == AmdGpu::ArrayMode::ArrayLinearGeneral) {
             UNREACHABLE_MSG("Unhandled array mode: ArrayLinearGeneral");
@@ -183,10 +186,10 @@ void ImageInfo::UpdateSize() {
             mip_d += (-mip_d) & (thickness - 1);
             if (AmdGpu::IsMacroTiled(array_mode)) {
                 ASSERT(!props.is_block);
-                std::tie(mip_info.pitch, mip_info.height, mip_info.size) = ImageSizeMacroTiled(
+                std::tie(mip_info.pitch, mip_info.height, slice_size) = ImageSizeMacroTiled(
                     mip_w, mip_h, thickness, num_bits, num_samples, tile_mode, mip, alt_tile);
             } else {
-                std::tie(mip_info.pitch, mip_info.height, mip_info.size) =
+                std::tie(mip_info.pitch, mip_info.height, slice_size) =
                     ImageSizeMicroTiled(mip_w, mip_h, thickness, num_bits, num_samples);
             }
         }
@@ -194,7 +197,17 @@ void ImageInfo::UpdateSize() {
             mip_info.pitch = std::max(mip_info.pitch * 4, 32u);
             mip_info.height = std::max(mip_info.height * 4, 32u);
         }
-        mip_info.size *= mip_d * resources.layers;
+        // MipInfo and guest_size are 32-bit, so reject footprints that cannot be represented.
+        // Check before multiplying or narrowing, including the sum of all previous mips.
+        constexpr u64 max_guest_size = std::numeric_limits<u32>::max();
+        if (slice_size == 0 || mip_d == 0 || resources.layers == 0 ||
+            slice_size > max_guest_size / mip_d ||
+            slice_size * mip_d > (max_guest_size - guest_size) / resources.layers) {
+            guest_size = 0;
+            mips_layout.fill({});
+            return;
+        }
+        mip_info.size = static_cast<u32>(slice_size * mip_d * resources.layers);
         mip_info.offset = guest_size;
         guest_size += mip_info.size;
     }
