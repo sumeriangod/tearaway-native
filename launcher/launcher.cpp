@@ -55,6 +55,7 @@
 #include "package_browser.h"
 #include "page_icons.h"
 #include "paths.h"
+#include "pipeline_report.h"
 #include "placement.h"
 #include "play_gate.h"
 #include "profile_tools.h"
@@ -1812,6 +1813,8 @@ private:
         ui.Info("Draw with the mouse", AlnInput::MouseDrawHelp);
         ui.Info("Guiding Light with mouse",
                 "Hold the right mouse button and move the mouse while the light is available. Release to drop what you are dragging.");
+        ui.Info("Xbox motion controls",
+                "Hold RT and move the right stick to aim the Guiding Light. Hold LT and move the right stick to tilt the world.");
         ui.Info("Keyboard", "Controls player 1 alongside the controller.");
         if (ui.ConfirmRow("Keyboard defaults", "Puts the keyboard controls and the port hotkeys back to their defaults.",
                           "Reset to defaults", "Put every key back to its default?", "Reset")) {
@@ -2005,6 +2008,9 @@ private:
                              });
         }
         ImGui::EndDisabled();
+        const bool installed = files_ == GameFileState::kValid && build_;
+        pipeline_report_page_.Draw(ui, user, installed ? build_->title_id : "",
+                                   installed ? build_->version : "");
 #ifdef _WIN32
         const char* platform = "Windows x64";
 #else
@@ -2083,6 +2089,7 @@ private:
     std::string dlc_active_item_;
     trg::Task install_;
     trg::Task profile_task_;
+    PipelineReportPage pipeline_report_page_;
     const char* profile_success_ = "";
 #ifdef _WIN32
     std::filesystem::path dlss_directory_;

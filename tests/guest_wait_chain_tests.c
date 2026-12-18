@@ -28,6 +28,8 @@ typedef int32_t (ABI *SemaSignalFn)(uint32_t id, int32_t count);
 typedef int32_t (ABI *SemaPollFn)(uint32_t id, int32_t need);
 typedef int32_t (ABI *SemaCancelFn)(uint32_t id, int32_t count, int32_t *waiters);
 typedef int32_t (ABI *SemaDeleteFn)(uint32_t id);
+typedef int32_t (ABI *RwInitFn)(void **out, void *const *attr, const char *name);
+typedef int32_t (ABI *RwOpFn)(void **lock);
 
 static CreateFn create_thread;
 static JoinFn join_thread;
@@ -38,6 +40,7 @@ static SemaSignalFn sema_signal;
 static SemaPollFn sema_poll;
 static SemaCancelFn sema_cancel;
 static SemaDeleteFn sema_delete;
+static RwOpFn rw_read, rw_write, rw_trywrite, rw_unlock;
 
 static void *resolve(const char *nid) {
     void *function = (void *)runtime_resolve(nid, 0);
@@ -349,6 +352,58 @@ static void test_semaphore_contract(void) {
     CHECK(sema_signal(gone_sema, 1) == ERR(3) && sema_delete(gone_sema) == ERR(3));
 }
 
+enum { RW_WORKERS = 4, RW_LOCKS = 144 };
+static void *rw_shared, *rw_held;
+static atomic_int rw_workers_ready, rw_start;
+
+static void *ABI use_rwlocks(void *arg) {
+    void **first = arg;
+    atomic_fetch_add(&rw_workers_ready, 1);
+    while (!atomic_load(&rw_start)) pause_ms(1);
+    if (rw_trywrite(&rw_held) != ERR(16) || rw_unlock(&rw_held) != ERR(1)) return (void *)1;
+    for (int i = 0; i < RW_LOCKS / RW_WORKERS; ++i) {
+        if (rw_read(&rw_shared) || rw_read(&rw_shared) ||
+            rw_write(&first[i]) || rw_unlock(&first[i]) ||
+            rw_unlock(&rw_shared) || rw_unlock(&rw_shared)) return (void *)1;
+    }
+    return NULL;
+}
+
+static int all_rw_workers_ready(void) { return atomic_load(&rw_workers_ready) == RW_WORKERS; }
+
+static void test_rwlock_registry(void) {
+    const RwInitFn rw_init = (RwInitFn)resolve("6ULAa0fq4jA#libkernel");
+    const RwOpFn rw_destroy = (RwOpFn)resolve("BB+kb08Tl9A#libkernel");
+    rw_read = (RwOpFn)resolve("Ox9i0c7L5w0#libkernel");
+    rw_write = (RwOpFn)resolve("mqdNorrB+gI#libkernel");
+    rw_trywrite = (RwOpFn)resolve("bIHoZCTomsI#libkernel");
+    rw_unlock = (RwOpFn)resolve("+L98PIbGttk#libkernel");
+    if (!rw_init || !rw_destroy || !rw_read || !rw_write || !rw_trywrite || !rw_unlock) return;
+
+    void *locks[RW_LOCKS];
+    for (int i = 0; i < RW_LOCKS; ++i) CHECK(rw_init(&locks[i], NULL, "Indexed lock") == 0);
+    CHECK(rw_read(&rw_held) == 0);
+    CHECK(rw_destroy(&rw_held) == ERR(16));
+    CHECK(rw_write(&rw_held) == ERR(11));
+
+    // The guest threads initialize the same static lock while using distinct initialized locks.
+    void *workers[RW_WORKERS];
+    for (int i = 0; i < RW_WORKERS; ++i)
+        workers[i] = start(use_rwlocks, &locks[i * (RW_LOCKS / RW_WORKERS)], "Rwlock worker");
+    CHECK(wait_until(all_rw_workers_ready, 2000));
+    atomic_store(&rw_start, 1);
+    for (int i = 0; i < RW_WORKERS; ++i) {
+        void *result = (void *)1;
+        CHECK(join_thread(workers[i], &result) == 0 && result == NULL);
+    }
+    CHECK(rw_unlock(&rw_held) == 0 && rw_destroy(&rw_held) == 0);
+    CHECK(rw_trywrite(&rw_shared) == 0 && rw_unlock(&rw_shared) == 0);
+    void *stale = rw_shared;
+    CHECK(rw_destroy(&rw_shared) == 0);
+    CHECK(rw_trywrite(&rw_shared) == ERR(22) && rw_trywrite(&stale) == ERR(22));
+    for (int i = RW_LOCKS - 1; i >= 0; --i) CHECK(rw_destroy(&locks[i]) == 0);
+}
+
 /* The fault mark nests, is ignored on host threads and while waits are not tracked. */
 static atomic_int mark_step;
 static void *ABI nested_faults(void *arg) {
@@ -420,6 +475,7 @@ int main(void) {
     stop_scheduler();
     test_long_session_keeps_live_threads();
     test_semaphore_contract();
+    test_rwlock_registry();
     test_fault_mark_nesting();
     runtime_thread_track_waits(0);
     CHECK(aln_test_temp_remove(&fixture, ALN_SOURCE_DIR));

@@ -7,12 +7,21 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstring>
+#include <span>
+#include <xxhash.h>
+
+#include "aln_toggles.h"
+#include "common/alignment.h"
 
 #include "common/assert.h"
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
@@ -23,7 +32,10 @@ public:
 
     ConstantRing(const Instance& instance, Scheduler& scheduler_)
         : scheduler{scheduler_},
-          buffer{instance, 0, Capacity, VideoCore::MemoryType::Stream, "aln constant ring"} {
+          buffer{instance, 0, Capacity + ImmutableCapacity, VideoCore::MemoryType::Stream,
+                 "aln constant ring"},
+          cache_alignment{std::max({instance.UniformMinAlignment(), instance.StorageMinAlignment(),
+                                    instance.NonCoherentAtomSize()})} {
         ASSERT(!buffer.mapped_data.empty());
     }
 
@@ -58,6 +70,49 @@ public:
         buffer.Flush(offset, size);
     }
 
+    /// Stage A: keeps frequently repeated shader snapshots in a write-once region.
+    /// These offsets stay valid for the lifetime of the ring, even across submissions.
+    std::optional<u64> UploadImmutable(std::span<const std::byte> data) {
+        if (data.empty() || data.size() > MaxImmutableCopy) {
+            return std::nullopt;
+        }
+        if (AlnStats::enabled) {
+            AlnStats::read_only_stream_copies.fetch_add(1, std::memory_order_relaxed);
+        }
+        const u64 hash = XXH3_64bits(data.data(), data.size());
+        auto& entry = immutable_entries[hash % immutable_entries.size()];
+        if (entry.size != 0) {
+            if (entry.hash != hash || entry.size != data.size() ||
+                std::memcmp(immutable_bytes.data() + entry.offset, data.data(), data.size()) != 0) {
+                return std::nullopt;
+            }
+            if (AlnStats::enabled) {
+                AlnStats::read_only_stream_reuses.fetch_add(1, std::memory_order_relaxed);
+                AlnStats::read_only_stream_bytes_saved.fetch_add(data.size(), std::memory_order_relaxed);
+            }
+            return Capacity + entry.offset;
+        }
+        // Admit a snapshot on its second occurrence so one-off per-draw constants use the ring.
+        if (!entry.seen || entry.hash != hash) {
+            entry.seen = true;
+            entry.hash = hash;
+            return std::nullopt;
+        }
+        const u64 offset = Common::AlignUp(Capacity + immutable_end, cache_alignment) - Capacity;
+        if (offset + data.size() > ImmutableCapacity) {
+            return std::nullopt;
+        }
+        // Keep a CPU copy so lookups never read from write-combined GPU-visible memory.
+        auto* snapshot = immutable_bytes.data() + offset;
+        std::memcpy(snapshot, data.data(), data.size());
+        std::memcpy(Data(Capacity + offset), snapshot, data.size());
+        Flush(Capacity + offset, data.size());
+        entry.offset = offset;
+        entry.size = data.size();
+        immutable_end = offset + data.size();
+        return Capacity + offset;
+    }
+
     /// Stage A: the position the next packet's allocations end at.
     [[nodiscard]] u64 Position() const noexcept {
         return position;
@@ -78,6 +133,15 @@ public:
     }
 
 private:
+    static constexpr u64 ImmutableCapacity = 1ull << 20;
+    static constexpr size_t MaxImmutableCopy = 1024;
+    struct ImmutableEntry {
+        u64 hash{};
+        u64 offset{};
+        size_t size{};
+        bool seen{};
+    };
+
     void Publish(u64 end, u64 tick) {
         const u64 at = stamps_head.load(std::memory_order_relaxed);
         if (at - stamps_tail.load(std::memory_order_acquire) >= stamps.size()) {
@@ -106,6 +170,10 @@ private:
     };
     Scheduler& scheduler;
     VideoCore::Buffer buffer;
+    const u64 cache_alignment;
+    std::array<std::byte, ImmutableCapacity> immutable_bytes;
+    std::array<ImmutableEntry, 4096> immutable_entries{};
+    u64 immutable_end{};
     u64 position = 0;     ///< stage A
     u64 retired = 0;      ///< stage A: the GPU is done with everything before this
     u64 pending_end = 0, pending_tick = 0, last_published = 0; ///< stage B

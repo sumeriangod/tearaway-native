@@ -6,13 +6,14 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.2.9
+## What's new in v0.3.0
 
-- The 1.04 catalog precompiles 254 more shader variants and 630 more Vulkan pipelines before gameplay. The first launch after updating rebuilds the shader cache.
-- Fixed GPU memory tracking for texture sizes and concurrent graphics memory accesses.
-- Fixed saving after importing a profile whose metadata directory was missing.
+- Fixed a black rectangle that could appear in cutscenes, the camera and customization at internal resolutions above 1080p.
+- The 1.04 catalog prepares 949 shader variants and 1,952 Vulkan pipelines before gameplay. Startup uses parallel pipeline preparation on supported NVIDIA drivers. The first launch after updating rebuilds the shader cache.
+- Hold **LT** and use the right stick to tilt the world on Xbox controllers. Hold **RT** to aim the Guiding Light.
+- Preview and export new pipeline recipes from **About → Shader pipelines** to help expand the startup catalog.
 
-[Windows v0.2.9 release notes](docs/releases/v0.2.9.md) · [v0.2.8](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.3.0 release notes](docs/releases/v0.3.0.md) · [v0.2.9](docs/releases/v0.2.9.md) · [v0.2.8](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 
@@ -71,7 +72,8 @@ Use **Tab** to bounce on drums or open presents while moving with **WASD**. You 
 
 | Action | Control |
 | --- | --- |
-| Aim the Guiding Light | Hold a trigger and aim with motion controls or the right stick. |
+| Aim the Guiding Light | On Xbox, hold **RT** and aim with the right stick. On a motion controller, hold a trigger and tilt the controller. |
+| Tilt the world on Xbox | Hold **LT** and move the right stick. Release LT to level the world. |
 | Level the camera on a gyro controller | Hold the pad level and tap **D-pad Up** to reset aim and roll. Do this before opening the lens menu, where Up also selects a lens. |
 | Press the touchpad on Xbox | Press **RB** to bounce on drums or open presents. You can keep moving with the left stick. |
 | Use R1 on Xbox | Press **View** (**Back** on Xbox 360). |
@@ -146,6 +148,7 @@ Checkpoint resume was verified in both regions. Early tutorial autosaves can sti
 - If setup cannot identify your copy, check the region and version against the table above and select the complete PKG or extracted folder.
 - If startup reports that Vulkan 1.3 is unavailable, check your graphics driver and the card selected under **Display → Graphics card**.
 - **About → Export diagnostics** saves a local text report with session details and filtered personal data.
+- **About → Shader pipelines** previews new Vulkan pipeline recipes that can help expand the startup catalog. Choose **Open GitHub issue** to save the preview as a text file and open a draft. Sign in to GitHub, attach the file and publish the issue. The preview can also be copied.
 - For a repeatable freeze, turn on **About → Detailed logging** and **Trace PS4 calls**, then start the game. The session log lists active PS4 runtime functions and call counts every two seconds, with `new` marking first use. The trace omits arguments. It defaults to off and can affect performance. Turn it off after reproducing the issue.
 - If an animation or movement looks too fast or too slow, keep **About → Detailed logging** on. Press **F3** when you see it, then press it again to stop Visual Diagnostics. After quitting the game, choose **About → Export diagnostics** and attach `TearawayNative-diagnostics.txt` to your report with the chapter and what was moving. The report keeps the four most recent marks, their preceding timing samples and the last two minutes of samples.
 

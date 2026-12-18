@@ -76,6 +76,8 @@ inline std::atomic<std::uint64_t> tracker_faults{0};
 inline std::atomic<std::uint64_t> images_registered{0};
 inline std::atomic<std::uint64_t> image_upload_bytes{0};
 inline std::atomic<std::uint64_t> buffer_upload_bytes{0};
+inline std::atomic<std::uint64_t> read_only_stream_copies{0}, read_only_stream_reuses{0},
+    read_only_stream_bytes_saved{0};
 inline std::atomic<int> gpu_thread_clock{-1}; ///< clockid_t of the GPU command thread
 inline std::atomic<unsigned long> gpu_thread_id{0}; ///< Windows thread id of the GPU command thread
 inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};

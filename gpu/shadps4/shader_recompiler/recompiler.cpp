@@ -36,6 +36,7 @@ void FixTearawayDofTileMasks(IR::Program& program) {
         return;
     }
     const u32 columns = pass.native_width / pass.tile_size;
+    const u32 rows = (pass.native_height + pass.tile_size - 1) / pass.tile_size;
 
     for (auto* block : program.blocks) {
         for (auto it = block->begin(); it != block->end(); ++it) {
@@ -45,11 +46,14 @@ void FixTearawayDofTileMasks(IR::Program& program) {
                     inst.Arg(0) != IR::Value{0u}) {
                     continue;
                 }
-                // The packed masks have fixed strides for 1920 pixels. Let the extra groups
-                // downsample normally without setting bits in the next row of either mask.
+                // The packed masks have fixed 1920x1080 strides. Let extra groups
+                // downsample normally without writing into adjacent mask rows.
                 IR::IREmitter ir{*block, it};
                 const auto group_x = ir.GetAttributeU32(IR::Attribute::WorkgroupId);
-                const auto in_mask = ir.ILessThan(group_x, ir.Imm32(columns), false);
+                const auto group_y = ir.GetAttributeU32(IR::Attribute::WorkgroupId, 1);
+                const auto in_mask = ir.LogicalAnd(
+                    ir.ILessThan(group_x, ir.Imm32(columns), false),
+                    ir.ILessThan(group_y, ir.Imm32(rows), false));
                 inst.SetArg(1, ir.Select(in_mask, inst.Arg(1), IR::Value{0u}));
                 inst.SetArg(2, ir.Select(in_mask, inst.Arg(2), IR::Value{0u}));
                 continue;
@@ -64,10 +68,13 @@ void FixTearawayDofTileMasks(IR::Program& program) {
                 load->Arg(1) != IR::Value{pass.flag_word}) {
                 continue;
             }
-            // Outside the native mask, use the shader's existing filter path without culling.
+            // Outside the native mask, use the existing filter path without culling.
             IR::IREmitter ir{*block, it};
             const auto group_x = ir.GetAttributeU32(IR::Attribute::WorkgroupId);
-            const auto in_mask = ir.ILessThan(group_x, ir.Imm32(columns), false);
+            const auto group_y = ir.GetAttributeU32(IR::Attribute::WorkgroupId, 1);
+            const auto in_mask = ir.LogicalAnd(
+                ir.ILessThan(group_x, ir.Imm32(columns), false),
+                ir.ILessThan(group_y, ir.Imm32(rows), false));
             inst.SetArg(1, ir.Select(in_mask, IR::Value{pass.flag}, IR::Value{0u}));
         }
     }

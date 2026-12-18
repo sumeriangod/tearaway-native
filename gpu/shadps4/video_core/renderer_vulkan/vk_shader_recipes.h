@@ -126,6 +126,7 @@ inline bool AdaptFragmentClipDistance(Shader::RuntimeInfo& runtime, Shader::Runt
 }
 
 void SetGameDirectory(const char* root);
+std::optional<Catalog> ReadEmbeddedCatalog(std::string_view version);
 std::optional<Catalog> LoadCatalog(std::string_view version);
 StageSlots MaterializeShaders(Catalog& catalog, Shader::Pools& pools, const Shader::Profile& profile,
                               bool merge, const std::function<void()>& progress);

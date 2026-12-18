@@ -108,7 +108,7 @@ typedef struct {
     bool mouse_touching;
     float touch_start_x, touch_start_y;
     bool recenter_down;
-    struct { float q[4]; uint64_t us; float yaw, pitch; } motion; /* see sample_motion */
+    struct { float q[4]; uint64_t us; float yaw, pitch, roll, world_pitch; } motion; /* see sample_motion */
 } PadSlot;
 static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
 
@@ -327,6 +327,8 @@ static void refresh_gamepads(void) {
         }
         slots[i].swipe=(StickSwipe){0};
         slots[i].draw=(StickDraw){0};
+        memset(&slots[i].motion,0,sizeof(slots[i].motion));
+        slots[i].motion.q[3]=1.0f;
         slots[i].options_shortcut=(AlnShortcutLatch){0};
         aln_noclip_reset_init(&slots[i].noclip_reset);
         aln_pad_diag_reset(&slots[i].stick_diag);
@@ -356,10 +358,12 @@ static void refresh_gamepads(void) {
         /* SDL reports only the sensors that are enabled. */
         const bool gyro=SDL_GamepadHasSensor(g,SDL_SENSOR_GYRO) && SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_GYRO,true);
         if (SDL_GamepadHasSensor(g,SDL_SENSOR_ACCEL)) SDL_SetGamepadSensorEnabled(g,SDL_SENSOR_ACCEL,true);
-        slots[slot].motion.q[0]=slots[slot].motion.q[1]=slots[slot].motion.q[2]=0; slots[slot].motion.q[3]=1;
-        slots[slot].motion.us=0;
+        memset(&slots[slot].motion,0,sizeof(slots[slot].motion));
+        slots[slot].motion.q[3]=1.0f;
         slots[slot].recenter_down=false;
-        printf("Runtime: gamepad %d motion: %s\n",slot+1,gyro ? "gyro" : "none, right stick tilts while L2/R2 is held");
+        printf("Runtime: gamepad %d motion: %s\n",slot+1,gyro ? "gyro" :
+               slots[slot].xbox ? "none, LT + right stick tilts world, RT + right stick aims light" :
+               "none, right stick aims while L2/R2 is held");
         slots[slot].options_shortcut=(AlnShortcutLatch){0};
         aln_noclip_reset_init(&slots[slot].noclip_reset);
         ++slots[slot].connected_count;
@@ -775,6 +779,14 @@ static void set_tilt(PadData *d, float yaw, float pitch) {
     /* Gravity in the pad's frame (second row of the rotation): a still pad reads 1 G, never free fall. */
     d->acceleration[0]=2*(x*qy+w*z); d->acceleration[1]=1-2*(x*x+z*z); d->acceleration[2]=2*(qy*z-w*x);
 }
+static void set_world_tilt(PadData *d, float roll, float pitch) {
+    /* Roll about Z supplies lateral gravity, which the world-tilt scenes read. */
+    const float r=roll*0.00872665f, p=pitch*0.00872665f;
+    const float sr=sinf(r), cr=cosf(r), sp=sinf(p), cp=cosf(p);
+    const float x=cr*sp, y=sr*sp, z=sr*cp, w=cr*cp;
+    d->orientation[0]=x; d->orientation[1]=y; d->orientation[2]=z; d->orientation[3]=w;
+    d->acceleration[0]=2*(x*y+w*z); d->acceleration[1]=1-2*(x*x+z*z); d->acceleration[2]=2*(y*z-w*x);
+}
 static bool sample_guiding_mouse(PadSlot *s, PadData *d) {
     float yaw, pitch;
     if (alngpu_guiding_mouse(&yaw,&pitch)) {
@@ -816,10 +828,10 @@ static void sample_mouse_touch(PadSlot *s, PadData *d) {
     touch_contact(d,s->mouse_finger,x,y);
     s->mouse_touching=true;
 }
-/* A gyro (DS4, DualSense, Switch Pro) is integrated since scePadResetOrientation. Pads without one, and the
- * keyboard, tilt a virtual controller with the right stick while L2 or R2 is held: up to 90 degrees a second, within
- * 45 left/right and 35 up/down, the stick then not reaching the game; with both released it is level again.
- * The photo view reads the absolute attitude even when the light has its own new center. */
+/* A gyro (DS4, DualSense, Switch Pro) is integrated since scePadResetOrientation. On Xbox without motion,
+ * LT + right stick rolls/pitches the world without activating the light; RT + right stick aims the light.
+ * Other pads without motion and the keyboard retain the L2/R2 aiming fallback. The photo view reads the
+ * absolute attitude even when the light has its own new center. */
 static void sample_motion(int slot, PadData *d) {
     PadSlot *s=&slots[slot];
     const uint64_t now=d->timestamp;
@@ -862,6 +874,28 @@ static void sample_motion(int slot, PadData *d) {
             for (int i=0;i<3;++i) d->acceleration[i]=accel[i]/SDL_STANDARD_GRAVITY;
         return;
     }
+    const bool xbox_world_tilt=s->xbox && g && trigger(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER))>30;
+    if (xbox_world_tilt) {
+        const float roll=s->motion.roll, pitch=s->motion.world_pitch;
+        if (recenter) s->motion.roll=s->motion.world_pitch=0.0f;
+        else {
+            s->motion.roll-=tilt_stick(d->right_x)*90.0f*dt;
+            s->motion.world_pitch-=tilt_stick(d->right_y)*90.0f*dt;
+            s->motion.roll=fminf(45.0f,fmaxf(-45.0f,s->motion.roll));
+            s->motion.world_pitch=fminf(35.0f,fmaxf(-35.0f,s->motion.world_pitch));
+        }
+        s->motion.yaw=s->motion.pitch=0.0f;
+        d->buttons&=~BTN_L2;
+        d->l2=0;
+        d->right_x=d->right_y=128;
+        set_world_tilt(d,s->motion.roll,s->motion.world_pitch);
+        if (dt>0) {
+            d->angular_velocity[0]=(s->motion.world_pitch-pitch)*0.0174533f/dt;
+            d->angular_velocity[2]=(s->motion.roll-roll)*0.0174533f/dt;
+        }
+        return;
+    }
+    s->motion.roll=s->motion.world_pitch=0.0f;
     const float yaw=s->motion.yaw, pitch=s->motion.pitch;
     if (d->buttons & (BTN_L2|BTN_R2)) {
         s->motion.yaw-=tilt_stick(d->right_x)*90.0f*dt;

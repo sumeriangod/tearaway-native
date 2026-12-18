@@ -9,6 +9,7 @@
 #include "video_core/renderer_vulkan/vk_common.h"
 
 #include <atomic>
+#include <span>
 #include <string>
 #include <boost/container/small_vector.hpp>
 
@@ -71,7 +72,9 @@ public:
     void TraceUse(u64 groups = 0) const;
 
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
-    void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data) const;
+    void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data,
+                       std::span<const vk::DescriptorImageInfo> image_infos,
+                       std::span<const vk::DescriptorBufferInfo> buffer_infos) const;
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;

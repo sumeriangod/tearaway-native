@@ -1065,10 +1065,11 @@ void TestEveryCacheReaderRecoversFromCorruptData() {
     const auto serdes = ReadSource("gpu/shadps4/common/serdes.h");
     const auto storage = ReadSource("gpu/shadps4/video_core/cache_storage.cpp");
     CHECK(!serialization.empty() && !serdes.empty() && !storage.empty());
-    // Shader entries, foreground walk, inventory, both catalog paths and background reader.
-    CHECK(Count(serialization, "catch (const Serialization::CorruptData&)") == 6);
-    CHECK(Count(serialization, "ReportCorrupt(") == 6);
+    // Shader entries, foreground walk, inventory, catalog decode and loads, background reader.
+    CHECK(Count(serialization, "catch (const Serialization::CorruptData&)") == 7);
+    CHECK(Count(serialization, "ReportCorrupt(") == 7);
     CHECK(Count(serialization, "ReportCorrupt(\"shader preparation inventory\")") == 1);
+    CHECK(Count(serialization, "ReportCorrupt(\"shader catalog pipeline\")") == 2);
     CHECK(Count(serialization, "ReportCorrupt(\"native catalog pipeline\")") == 1);
     // Only reading throws it, and nothing reads past the end on its own.
     CHECK(serdes.find("common/assert.h") == std::string::npos && serdes.find("ASSERT") == std::string::npos);
@@ -1162,14 +1163,21 @@ void TestPresenterStartupPolicy() {
     CHECK(Count(old_path.substr(wait), "AlnOverlay::SetLoading(false, 0, 0)") == 1);
 
     // Background warm-up still refuses a store that cannot be read concurrently, before it starts anything.
-    const auto start = Pos(serialization, "bool PipelineCache::StartBackgroundWarmUp() {");
+    const auto start = Pos(serialization, "bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {");
     const auto guard = Pos(serialization, "if (!Storage::DataBase::Instance().ConcurrentReads()) {");
     const auto first_use = Pos(serialization, "background = new BackgroundWarmup;");
     CHECK(start < guard && guard < first_use);
     CHECK(guard != std::string::npos && serialization.substr(guard, 80).find("return false;") != std::string::npos);
     const auto probe = serialization.find("!HaveIndexedBinaries()", first_use);
     CHECK(first_use < probe && probe < serialization.find("warm.pool->Push(", first_use));
-    CHECK(Count(serialization, "WaitForStartupWarmUp(progress, true)") == 1);
+    // Both an update and a first-run catalog keep the guest waiting for the worker results.
+    CHECK(Count(serialization, "WaitForStartupWarmUp(progress, true)") == 2);
+    const auto staged = Pos(serialization, "bool PipelineCache::WarmStagedCatalog(");
+    const auto first_run = serialization.substr(staged, start - staged);
+    CHECK(Pos(first_run, "StartBackgroundWarmUp(true)") <
+          Pos(first_run, "WaitForStartupWarmUp(progress, true)"));
+    CHECK(Pos(first_run, "WaitForStartupWarmUp(progress, true)") <
+          Pos(first_run, "return warm.total == expected && warm.loaded == expected;"));
 
     // Background builds use the shared build gate and publish only the first pipeline of a key.
     CHECK(Count(serialization, "build_gate, PipelineCachePolicy::BuildGate::Kind::Warmup}") == 1);

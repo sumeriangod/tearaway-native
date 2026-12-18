@@ -125,7 +125,8 @@ std::vector<Info> Hotkeys() {
         {aln::Tr("Draw with the mouse"), aln::Tr("Hold left button and drag"), aln::Tr(AlnInput::MouseDrawHelp)},
         {aln::Tr("Guiding Light with mouse"), aln::Tr("Hold right mouse button and aim"),
          aln::Tr("Release the button to drop what you are dragging.")},
-        {aln::Tr("Guiding Light on Xbox"), aln::Tr("Hold LT / RT and aim with right stick")},
+        {aln::Tr("Guiding Light on Xbox"), aln::Tr("Hold RT and aim with right stick")},
+        {aln::Tr("Tilt world on Xbox"), aln::Tr("Hold LT and move right stick")},
     };
     if (CheatsAvailable()) rows.push_back({aln::Tr("Cheats menu"), KeyName(settings.cheat_menu_key)});
     return rows;

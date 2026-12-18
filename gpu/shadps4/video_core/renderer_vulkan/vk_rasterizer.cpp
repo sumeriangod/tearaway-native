@@ -610,8 +610,12 @@ void Rasterizer::CollectRingBindings(const Shader::Info& stage, const PreparedDr
         if (desc.IsSpecial()) {
             if (desc.buffer_type == Shader::BufferType::Flatbuf &&
                 !stage.flattened_ud_buf.empty()) {
-                copy(index, stage.flattened_ud_buf.data(), 0,
-                     stage.flattened_ud_buf.size() * sizeof(u32));
+                const auto data = std::as_bytes(std::span{stage.flattened_ud_buf});
+                if (const auto offset = constant_ring->UploadImmutable(data)) {
+                    out.push_back({index, static_cast<u32>(data.size()), *offset, 0});
+                    continue;
+                }
+                copy(index, data.data(), 0, data.size());
             }
             continue;
         }
@@ -1101,7 +1105,8 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
-    pipeline->BindResources(set_writes, push_data);
+    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                            {buffer_infos.data(), buffer_infos.size()});
     // PS4 legal notices are 16:9 images drawn over the entire display buffer.
     const u32 notice_width = TearawayNoticeWidth(*pipeline, state, is_indexed);
     const u32 notice_left = notice_width ? (state.width - notice_width) / 2 : 0;
@@ -1306,7 +1311,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     push_data.xoffset *= target_scale[0];
     push_data.yscale *= target_scale[1];
     push_data.yoffset *= target_scale[1];
-    pipeline->BindResources(set_writes, push_data);
+    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                            {buffer_infos.data(), buffer_infos.size()});
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
@@ -1446,7 +1452,8 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
                                dim_x, dim_y, dim_z);
         });
     }
-    pipeline->BindResources(set_writes, push_data);
+    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                            {buffer_infos.data(), buffer_infos.size()});
 
     const vk::Pipeline handle = pipeline->Handle();
     if (FrameCapture::Active()) {
@@ -1521,7 +1528,8 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     }
 
     scheduler.EndRendering();
-    pipeline->BindResources(set_writes, push_data);
+    pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
+                            {buffer_infos.data(), buffer_infos.size()});
 
     const vk::Pipeline handle = pipeline->Handle();
     const vk::Buffer args = buffer->Handle();

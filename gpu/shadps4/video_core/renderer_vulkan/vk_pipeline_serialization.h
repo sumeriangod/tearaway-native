@@ -12,6 +12,14 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
+namespace Serialization {
+// Rebuild cached shaders compiled before the depth-of-field mask bounds fix.
+inline constexpr u32 ShaderBinaryVersion = 23;
+// Increment when the corresponding cache layout changes.
+inline constexpr u32 ShaderMetaVersion = 13;
+inline constexpr u32 PipelineKeyVersion = 11;
+} // namespace Serialization
+
 namespace Vulkan {
 
 namespace PipelineBinaryCache {

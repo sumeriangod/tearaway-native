@@ -40,10 +40,6 @@
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
 namespace Serialization {
-/* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 22u; // Rebuild after image-footprint and DMA fault-bit fixes.
-static constexpr u32 ShaderMetaVersion = 13u; // Surface layers and dynamic constant table bases.
-static constexpr u32 PipelineKeyVersion = 11u; // Catalog keys are remapped to the rebuilt shader modules.
 static constexpr size_t MaxStoredPermutations = 32;
 static constexpr u32 Wave64MetaTag = 0x34365657; // WV64
 } // namespace Serialization
@@ -804,27 +800,6 @@ RecipeSlot CheckRecipeSlot(u64 program_hash, size_t permutation, std::span<const
     return cached_code.empty() ? RecipeSlot::Empty : RecipeSlot::Matches;
 }
 
-void ComputePipelineKey::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer key{ar};
-    key.Write(value);
-}
-
-bool ComputePipelineKey::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader key{ar};
-    key.Read(value);
-    return true;
-}
-
-void ComputePipeline::SerializationSupport::Serialize(Serialization::Archive& ar) const {
-    // Nothing here yet
-    return;
-}
-
-bool ComputePipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
-    // Nothing here yet
-    return true;
-}
-
 bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar, bool from_catalog) {
     SCOPE_EXIT {
         sel.infos.fill(nullptr);
@@ -836,16 +811,10 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar, bool from_ca
     ComputePipeline::SerializationSupport sdata{};
     sdata.Deserialize(ar);
 
-    std::vector<u8> meta_blob;
-    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
-                                       fmt::format("{:#018x}", compute_key.value), meta_blob);
-    if (meta_blob.empty()) {
-        return false;
+    if (from_catalog && compute_pipelines.contains(compute_key)) {
+        return true;
     }
-
-    Serialization::Archive meta_ar{std::move(meta_blob)};
-
-    if (!LoadPipelineStage(meta_ar, 0, from_catalog)) {
+    if (!LoadPipelineStage(compute_key.value, 0, from_catalog)) {
         return false;
     }
 
@@ -866,50 +835,6 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar, bool from_ca
     return true;
 }
 
-void GraphicsPipelineKey::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer key{ar};
-
-    key.Write(this, sizeof(*this));
-}
-
-bool GraphicsPipelineKey::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader key{ar};
-
-    key.Read(this, sizeof(*this));
-    if (num_color_attachments > AmdGpu::NUM_COLOR_BUFFERS) {
-        throw Serialization::CorruptData{};
-    }
-    return true;
-}
-
-void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer sdata{ar};
-
-    sdata.Write(&vertex_attributes, sizeof(vertex_attributes));
-    sdata.Write(&vertex_bindings, sizeof(vertex_bindings));
-    sdata.Write(&divisors, sizeof(divisors));
-    sdata.Write(multisampling);
-    sdata.Write(tcs);
-    sdata.Write(tes);
-}
-
-bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader sdata{ar};
-
-    sdata.Read(&vertex_attributes, sizeof(vertex_attributes));
-    sdata.Read(&vertex_bindings, sizeof(vertex_bindings));
-    sdata.Read(&divisors, sizeof(divisors));
-    sdata.Read(multisampling);
-    sdata.Read(tcs);
-    sdata.Read(tes);
-    if (vertex_attributes.size() > MaxVertexBufferCount ||
-        vertex_bindings.size() > MaxVertexBufferCount || divisors.size() > MaxVertexBufferCount ||
-        multisampling.pNext || multisampling.pSampleMask) {
-        throw Serialization::CorruptData{};
-    }
-    return true;
-}
-
 bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog,
                                          std::shared_ptr<GraphicsPipeline>* equivalent) {
     SCOPE_EXIT {
@@ -923,22 +848,12 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_c
     GraphicsPipeline::SerializationSupport sdata{};
     sdata.Deserialize(ar);
 
+    if (from_catalog && graphics_pipelines.contains(sel.graphics_key)) {
+        return true;
+    }
     for (int stage_idx = 0; stage_idx < MaxShaderStages; ++stage_idx) {
-        const auto& hash = sel.graphics_key.stage_hashes[stage_idx];
-        if (!hash) {
-            continue;
-        }
-
-        std::vector<u8> meta_blob;
-        Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
-                                           fmt::format("{:#018x}", hash), meta_blob);
-        if (meta_blob.empty()) {
-            return false;
-        }
-
-        Serialization::Archive meta_ar{std::move(meta_blob)};
-
-        if (!LoadPipelineStage(meta_ar, stage_idx, from_catalog)) {
+        const u64 hash = sel.graphics_key.stage_hashes[stage_idx];
+        if (hash && !LoadPipelineStage(hash, stage_idx, from_catalog)) {
             return false;
         }
     }
@@ -968,7 +883,15 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar, bool from_c
     return true;
 }
 
-bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage, bool from_catalog) {
+bool PipelineCache::LoadPipelineStage(u64 hash, size_t stage, bool from_catalog) {
+    std::vector<u8> meta_blob;
+    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
+                                       fmt::format("{:#018x}", hash), meta_blob);
+    if (meta_blob.empty()) {
+        return false;
+    }
+
+    Serialization::Archive ar{std::move(meta_blob)};
     auto program = std::make_unique<Program>();
     Shader::StageSpecialization spec{};
     spec.info = &program->info;
@@ -1336,6 +1259,36 @@ static std::string RemapCatalogPipeline(Serialization::Archive& archive, bool is
 namespace {
 constexpr size_t CatalogHeader = 2 * sizeof(u32);
 
+struct CatalogPipeline {
+    std::string name;
+    std::vector<u8> record;
+    bool compute;
+};
+
+std::optional<CatalogPipeline> ReadCatalogPipeline(std::vector<u8> bytes,
+                                                  const ShaderRecipes::StageSlots& slots) {
+    if (!PipelineCachePolicy::Unseal(bytes)) {
+        return std::nullopt;
+    }
+    try {
+        Serialization::Archive archive{std::move(bytes)};
+        Serialization::Reader read{archive};
+        u32 version{}, is_compute{};
+        read.Read(version);
+        read.Read(is_compute);
+        if (version != Serialization::PipelineKeyVersion || is_compute > 1) {
+            return std::nullopt;
+        }
+        auto name = RemapCatalogPipeline(archive, is_compute != 0, slots);
+        if (!name.empty()) {
+            return CatalogPipeline{std::move(name), archive.TakeOff(), is_compute != 0};
+        }
+    } catch (const Serialization::CorruptData&) {
+        Storage::DataBase::Instance().ReportCorrupt("shader catalog pipeline");
+    }
+    return std::nullopt;
+}
+
 struct NativePipeline {
     std::vector<u8> record;
     std::shared_ptr<GraphicsPipeline> ready;
@@ -1447,8 +1400,38 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     u32 shared = 0, additional = 0;
     NativePipelines groups;
     const bool shader_writes_finished = db.WaitForWrites();
+    const auto shaders_ready = std::chrono::steady_clock::now();
     if (shader_writes_finished) {
         cache_reusable = true;
+        // The native clipping path also groups and expands keys. Keep its ordered load.
+        const bool parallel = !reusable && profile.needs_clip_distance_emulation &&
+                              instance.IsVertexInputDynamicState() &&
+                              instance.GetPipelineBinaryGlobalKey().keySize != 0 &&
+                              WarmupThreadCount(std::thread::hardware_concurrency()) > 1;
+        if (parallel) {
+            std::vector<std::string> staged;
+            staged.reserve(num_pipelines);
+            for (const auto& bytes : catalog->pipelines) {
+                auto pipeline = ReadCatalogPipeline(bytes, slots);
+                if (pipeline && db.Save(Storage::BlobType::PipelineKey, pipeline->name,
+                                        std::move(pipeline->record))) {
+                    staged.push_back(std::move(pipeline->name));
+                }
+            }
+            const auto update = [&](u32 ready, u32) {
+                progress(num_shaders + std::min(ready, num_pipelines), total);
+            };
+            if (staged.size() == num_pipelines && db.WaitForWrites() &&
+                WarmStagedCatalog(num_pipelines, update)) {
+                built = num_pipelines;
+            } else {
+                // Republishing during the ordered pass keeps only successfully built keys.
+                for (const auto& name : staged) {
+                    db.Remove(Storage::BlobType::PipelineKey, name);
+                }
+                std::printf("Shader preparation: completing the catalog in order\n");
+            }
+        }
         const auto already_stored = [&](const std::string& name) {
             std::vector<u8> stored;
             if (reusable) {
@@ -1456,42 +1439,33 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
             }
             return !stored.empty();
         };
-        for (auto& bytes : catalog->pipelines) {
-            SCOPE_EXIT { advance(); };
-            if (!PipelineCachePolicy::Unseal(bytes)) {
-                continue;
-            }
-            try {
-                Serialization::Archive archive{std::move(bytes)};
-                Serialization::Reader read{archive};
-                u32 version{}, is_compute{};
-                read.Read(version);
-                read.Read(is_compute);
-                if (version != Serialization::PipelineKeyVersion || is_compute > 1) {
+        if (built != num_pipelines) {
+            for (auto& bytes : catalog->pipelines) {
+                SCOPE_EXIT { advance(); };
+                auto entry = ReadCatalogPipeline(std::move(bytes), slots);
+                if (!entry) {
                     continue;
                 }
-                const auto name = RemapCatalogPipeline(archive, is_compute != 0, slots);
-                if (name.empty()) {
-                    continue;
-                }
-                auto record = archive.TakeOff();
+                auto& [name, record, is_compute] = *entry;
                 auto* group = is_compute ? nullptr :
                     MatchNativePipeline(catalog->native_fragments, record, groups);
                 if (already_stored(name)) {
                     ++reused;
                     continue;
                 }
-                Serialization::Archive mapped{std::move(record)};
-                mapped.Advance(CatalogHeader);
-                const bool sharing = group && group->ready;
-                const bool success = is_compute ? LoadComputePipeline(mapped, true) :
-                    LoadGraphicsPipeline(mapped, true, group ? &group->ready : nullptr);
-                if (success) {
-                    shared += sharing;
-                    built += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
+                try {
+                    Serialization::Archive mapped{std::move(record)};
+                    mapped.Advance(CatalogHeader);
+                    const bool sharing = group && group->ready;
+                    const bool success = is_compute ? LoadComputePipeline(mapped, true) :
+                        LoadGraphicsPipeline(mapped, true, group ? &group->ready : nullptr);
+                    if (success) {
+                        shared += sharing;
+                        built += db.Save(Storage::BlobType::PipelineKey, name, mapped.TakeOff());
+                    }
+                } catch (const Serialization::CorruptData&) {
+                    db.ReportCorrupt("shader catalog pipeline");
                 }
-            } catch (const Serialization::CorruptData&) {
-                db.ReportCorrupt("shader catalog pipeline");
             }
         }
         // Native draws can select the first identical slot with a graphics state
@@ -1531,9 +1505,13 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
             db.Remove(Storage::BlobType::ShaderProfile, pending_name);
         }
     }
+    const auto finish = std::chrono::steady_clock::now();
     std::printf("Shader preparation: %u/%u variants and %u/%u pipelines ready in %.2f s\n",
                 u32(slots.size()), num_shaders, built + reused, num_pipelines,
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+                std::chrono::duration<double>(finish - start).count());
+    std::printf("Shader preparation phases: shaders %.2f s, pipelines and inventory %.2f s\n",
+                std::chrono::duration<double>(shaders_ready - start).count(),
+                std::chrono::duration<double>(finish - shaders_ready).count());
     if (reusable) {
         std::printf("Shader preparation: catalog update, %u existing pipelines reused, %u added\n",
                     reused, built);
@@ -1629,6 +1607,7 @@ struct PipelineCache::BackgroundWarmup {
     std::atomic<u32> entries{0}, modules{0}, submitted{0}, completed{0};
     u64 pump_ns = 0, pump_max_ns = 0, pump_gap_max_ns = 0;
     u32 batches = 0;
+    bool from_catalog = false;
     bool finished = false;
     bool seek_penalty = false;
     bool incomplete_binaries = false;
@@ -1650,11 +1629,28 @@ void PipelineCache::MarkGameOwnedCompute(const ComputePipelineKey& key) {
     }
 }
 
-bool PipelineCache::StartBackgroundWarmUp() {
+bool PipelineCache::WarmStagedCatalog(u32 expected, const std::function<void(u32, u32)>& progress) {
+    if (!StartBackgroundWarmUp(true) || !background) {
+        return false;
+    }
+    WaitForStartupWarmUp(progress, true);
+    auto& warm = *background;
+    if (!warm.finished) {
+        warm.stopping = true;
+        warm.pool->Drain();
+        warm.built.Take(warm.total.load());
+        warm.finished = true;
+        AlnOverlay::SetBackgroundLoading(0, 0);
+        return false;
+    }
+    return warm.total == expected && warm.loaded == expected;
+}
+
+bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {
     if (!Storage::DataBase::Instance().ConcurrentReads()) {
         return false;
     }
-    if (!CheckCacheProfile()) {
+    if (!from_catalog && !CheckCacheProfile()) {
         return true; // nothing cached yet
     }
     ChooseWarmupMode();
@@ -1674,6 +1670,7 @@ bool PipelineCache::StartBackgroundWarmUp() {
     }
     background = new BackgroundWarmup;
     auto& warm = *background;
+    warm.from_catalog = from_catalog;
     if (IsTearawayTitle(Common::ElfInfo::Instance().GameSerial())) {
         const bool binaries = instance.GetPipelineBinaryGlobalKey().keySize != 0;
         warm.seek_penalty = Storage::DataBase::Instance().HasSeekPenalty(binaries);
@@ -1762,8 +1759,9 @@ bool PipelineCache::WaitForStartupWarmUp(const std::function<void(u32, u32)>& pr
         return false;
     }
     auto& warm = *background;
-    const auto* reason = PipelineCachePolicy::StartupWaitReason(
-        catalog_update, warm.seek_penalty, warm.incomplete_binaries);
+    const auto* reason = warm.from_catalog ? "initial shader catalog" :
+        PipelineCachePolicy::StartupWaitReason(catalog_update, warm.seek_penalty,
+                                                warm.incomplete_binaries);
     if (!reason) {
         std::printf("Pipeline startup: continuing warm-up in background\n");
         return false;
@@ -1789,7 +1787,9 @@ bool PipelineCache::WaitForStartupWarmUp(const std::function<void(u32, u32)>& pr
             next_report = now + 250ms;
         }
         if (!warm.finished && now >= deadline) {
-            std::printf("Pipeline startup: time limit reached, continuing warm-up in background\n");
+            if (!warm.from_catalog) {
+                std::printf("Pipeline startup: time limit reached, continuing warm-up in background\n");
+            }
             break;
         }
         if (!warm.finished) {
@@ -1899,7 +1899,7 @@ bool PipelineCache::ReadWarmEntry(BackgroundWarmup& warm,
         infos[i] = stage->build_info.get();
         modules[i] = stage->module;
         spv_hashes[i] = stage->spv_hash;
-        if (stage->fetch) {
+        if (warm.from_catalog || stage->fetch) {
             fetch = stage->fetch;
         }
     }
@@ -2192,27 +2192,6 @@ bool Info::Deserialize(Serialization::Archive& ar) {
     return srt_info.Deserialize(ar);
 }
 
-void Gcn::FetchShaderData::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer fetch{ar};
-    ar.Grow(6 + attributes.size() * sizeof(VertexAttribute));
-
-    fetch.Write(size);
-    fetch.Write(vertex_offset_sgpr);
-    fetch.Write(instance_offset_sgpr);
-    fetch.Write(attributes);
-}
-
-bool Gcn::FetchShaderData::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader fetch{ar};
-
-    fetch.Read(size);
-    fetch.Read(vertex_offset_sgpr);
-    fetch.Read(instance_offset_sgpr);
-    fetch.Read(attributes);
-
-    return true;
-}
-
 void PersistentSrtInfo::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer srt{ar};
 
@@ -2233,59 +2212,6 @@ bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
     if (walker_func_size) {
         walker_func = RegisterWalkerCode(srt.Borrow(walker_func_size), walker_func_size);
     }
-
-    return true;
-}
-
-void StageSpecialization::Serialize(Serialization::Archive& ar) const {
-    Serialization::Writer spec{ar};
-
-    spec.Write(start);
-    spec.Write(runtime_info);
-
-    spec.Write(bitset.to_string());
-
-    if (fetch_shader_data) {
-        spec.Write(sizeof(*fetch_shader_data));
-        fetch_shader_data->Serialize(ar);
-    } else {
-        spec.Write(size_t{0});
-    }
-
-    spec.Write(vs_attribs);
-    spec.Write(buffers);
-    spec.Write(images);
-    spec.Write(fmasks);
-    spec.Write(samplers);
-}
-
-bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
-    Serialization::Reader spec{ar};
-
-    spec.Read(start);
-    spec.Read(runtime_info);
-
-    std::string bits{};
-    spec.Read(bits);
-    if (bits.size() != MaxStageResources || bits.find_first_not_of("01") != std::string::npos) {
-        throw Serialization::CorruptData{};
-    }
-    bitset = std::bitset<MaxStageResources>(bits);
-
-    u64 fetch_data_size{};
-    spec.Read(fetch_data_size);
-
-    if (fetch_data_size) {
-        Gcn::FetchShaderData fetch_data;
-        fetch_data.Deserialize(ar);
-        fetch_shader_data = fetch_data;
-    }
-
-    spec.Read(vs_attribs);
-    spec.Read(buffers);
-    spec.Read(images);
-    spec.Read(fmasks);
-    spec.Read(samplers);
 
     return true;
 }

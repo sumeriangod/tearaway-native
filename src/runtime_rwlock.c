@@ -1,5 +1,5 @@
-/* PS4 rwlocks behind the pointer-to-handle ABI. The registry protects
-   lifetime, static initialization and ownership; waiting happens outside it. */
+/* PS4 rwlocks behind the pointer-to-handle ABI. A registry bucket protects
+   lifetime and ownership, while waits use the lock's own condition variable. */
 #define _GNU_SOURCE
 #include "runtime.h"
 #include <stdio.h>
@@ -26,9 +26,15 @@ typedef struct Rwlock {
     struct Rwlock *next;
 } Rwlock;
 typedef struct { int64_t seconds, nanoseconds; } GuestTime;
-static pthread_mutex_t registry_lock = PTHREAD_MUTEX_INITIALIZER;
-static Rwlock *registry;
-static size_t created, reads, writes, unlocks;
+typedef struct {
+    pthread_mutex_t mutex;
+    Rwlock *head;
+    size_t created, reads, writes, unlocks;
+} RegistryBucket;
+enum { REGISTRY_BUCKETS = 64 };
+static RegistryBucket registry[REGISTRY_BUCKETS];
+static pthread_once_t registry_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t static_init = PTHREAD_MUTEX_INITIALIZER;
 /* Read locks this thread holds, over all guest rwlocks (libthr's rdlock_count). */
 static __thread unsigned read_locks_held;
 static int32_t error(int e) {
@@ -46,28 +52,56 @@ static int32_t error(int e) {
     }
     return (int32_t)(UINT32_C(0x80020000)|code);
 }
-/* All helpers ending in _locked require registry_lock. */
-static Rwlock *find_locked(Rwlock *handle) {
-    for (Rwlock *r=registry; r; r=r->next) if (r==handle) return r;
+static void init_registry(void) {
+    for (size_t i=0; i<REGISTRY_BUCKETS; ++i) {
+        int e=pthread_mutex_init(&registry[i].mutex,NULL);
+        if (e) {
+            fprintf(stderr,"STOP: rwlock registry mutex init error %d\n",e);
+            runtime_stop(21);
+        }
+    }
+}
+/* Hash the handle as in MediEvil Dan's Revival's rwlock registry. Independent
+   buckets let different locks update ownership without a process-wide mutex. */
+static RegistryBucket *lock_bucket(Rwlock *value) {
+    pthread_once(&registry_once,init_registry);
+    uintptr_t address=(uintptr_t)value;
+    RegistryBucket *bucket=&registry[((address >> 4) ^ (address >> 12)) & (REGISTRY_BUCKETS-1)];
+    pthread_mutex_lock(&bucket->mutex);
+    return bucket;
+}
+static Rwlock *load_handle(Rwlock **handle) {
+    return __atomic_load_n(handle,__ATOMIC_ACQUIRE);
+}
+static Rwlock *find_locked(RegistryBucket *bucket, Rwlock **handle, Rwlock *value) {
+    if (load_handle(handle)!=value) return NULL;
+    for (Rwlock *r=bucket->head; r; r=r->next) if (r==value) return r;
     return NULL;
 }
-static int create_locked(Rwlock **out) {
+static int create(Rwlock **out) {
     Rwlock *r=calloc(1,sizeof(*r));
     if (!r) return ENOMEM;
     int e=pthread_mutex_init(&r->gate,NULL);
     if (e) { free(r); return e; }
     e=pthread_cond_init(&r->changed,NULL);
     if (e) { pthread_mutex_destroy(&r->gate); free(r); return e; }
-    r->next=registry; registry=r; *out=r; ++created; return 0;
+    RegistryBucket *bucket=lock_bucket(r);
+    r->next=bucket->head;
+    bucket->head=r;
+    __atomic_store_n(out,r,__ATOMIC_RELEASE);
+    ++bucket->created;
+    pthread_mutex_unlock(&bucket->mutex);
+    return 0;
 }
 static ABI int32_t rw_init(Rwlock **out, void *const *attr, const char *name) {
     (void)name;
     if (!out || (attr && !*attr)) return error(EINVAL);
     if (attr) { fputs("STOP: non-default PS4 rwlock attributes are not implemented\n",stderr); runtime_stop(21); }
-    pthread_mutex_lock(&registry_lock);
     /* POSIX allows uninitialized storage, so never read *out during init. */
-    int e=create_locked(out);
-    pthread_mutex_unlock(&registry_lock); return error(e);
+    pthread_mutex_lock(&static_init);
+    int e=create(out);
+    pthread_mutex_unlock(&static_init);
+    return error(e);
 }
 static void prune_locked(Rwlock *r, Holder *h) {
     if (h->readers || h->writer || h->pending) return;
@@ -108,24 +142,31 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
     int writer=op==WRITE || op==TRY_WRITE || op==TIMED_WRITE;
     int attempt=op==TRY_READ || op==TRY_WRITE;
     int timed=op==TIMED_READ || op==TIMED_WRITE;
-    pthread_mutex_lock(&registry_lock);
+    Rwlock *value=load_handle(handle);
     int e=0;
-    if (!*handle) e=create_locked(handle);
-    Rwlock *r=e ? NULL : find_locked(*handle);
-    if (!r) { pthread_mutex_unlock(&registry_lock); return error(e ? e : EINVAL); }
+    if (!value) {
+        pthread_mutex_lock(&static_init);
+        if (!load_handle(handle)) e=create(handle);
+        value=load_handle(handle);
+        pthread_mutex_unlock(&static_init);
+        if (e) return error(e);
+    }
+    RegistryBucket *bucket=lock_bucket(value);
+    Rwlock *r=find_locked(bucket,handle,value);
+    if (!r) { pthread_mutex_unlock(&bucket->mutex); return error(EINVAL); }
     Holder *h=r->holders;
     while (h && !pthread_equal(h->thread,pthread_self())) h=h->next;
     if (h && (h->writer || (writer && h->readers))) {
-        pthread_mutex_unlock(&registry_lock); return error(attempt ? EBUSY : EDEADLK);
+        pthread_mutex_unlock(&bucket->mutex); return error(attempt ? EBUSY : EDEADLK);
     }
-    if (h && h->readers==UINT_MAX) { pthread_mutex_unlock(&registry_lock); return error(EAGAIN); }
+    if (h && h->readers==UINT_MAX) { pthread_mutex_unlock(&bucket->mutex); return error(EAGAIN); }
     if (!h) {
         h=calloc(1,sizeof(*h));
-        if (!h) { pthread_mutex_unlock(&registry_lock); return error(ENOMEM); }
+        if (!h) { pthread_mutex_unlock(&bucket->mutex); return error(ENOMEM); }
         h->thread=pthread_self(); h->next=r->holders; r->holders=h;
     }
     ++r->inflight; ++h->pending;
-    pthread_mutex_unlock(&registry_lock);
+    pthread_mutex_unlock(&bucket->mutex);
     /* Timed operations first try the lock, matching POSIX timeout validation. */
     e=native_acquire(r,writer,attempt || timed ? TRY : WAIT,NULL);
     if (timed && e==EBUSY) {
@@ -135,14 +176,20 @@ static int32_t acquire(Rwlock **handle, enum Operation op, const GuestTime *time
             e=native_acquire(r,writer,UNTIL,&deadline);
         }
     }
-    pthread_mutex_lock(&registry_lock);
+    pthread_mutex_lock(&bucket->mutex);
     --r->inflight; --h->pending;
     if (!e) {
-        if (writer) { h->writer=1; ++writes; }
-        else { ++h->readers; ++reads; ++read_locks_held; }
+        if (writer) {
+            h->writer=1;
+            ++bucket->writes;
+        } else {
+            ++h->readers;
+            ++read_locks_held;
+            ++bucket->reads;
+        }
     }
     prune_locked(r,h);
-    pthread_mutex_unlock(&registry_lock); return error(e);
+    pthread_mutex_unlock(&bucket->mutex); return error(e);
 }
 static ABI int32_t rw_read(Rwlock **r) { return acquire(r,READ,NULL); }
 static ABI int32_t rw_write(Rwlock **r) { return acquire(r,WRITE,NULL); }
@@ -152,35 +199,40 @@ static ABI int32_t rw_timedread(Rwlock **r,const GuestTime *t) { return acquire(
 static ABI int32_t rw_timedwrite(Rwlock **r,const GuestTime *t) { return acquire(r,TIMED_WRITE,t); }
 static ABI int32_t rw_unlock(Rwlock **handle) {
     if (!handle) return error(EINVAL);
-    pthread_mutex_lock(&registry_lock);
-    Rwlock *r=find_locked(*handle);
-    if (!r) { pthread_mutex_unlock(&registry_lock); return error(EINVAL); }
+    Rwlock *value=load_handle(handle);
+    if (!value) return error(EINVAL);
+    RegistryBucket *bucket=lock_bucket(value);
+    Rwlock *r=find_locked(bucket,handle,value);
+    if (!r) { pthread_mutex_unlock(&bucket->mutex); return error(EINVAL); }
     Holder *h=r->holders;
     while (h && !pthread_equal(h->thread,pthread_self())) h=h->next;
-    if (!h || (!h->readers && !h->writer)) { pthread_mutex_unlock(&registry_lock); return error(EPERM); }
+    if (!h || (!h->readers && !h->writer)) { pthread_mutex_unlock(&bucket->mutex); return error(EPERM); }
     const int writer=h->writer;
     native_release(r,writer);
     if (writer) h->writer=0;
     else { --h->readers; --read_locks_held; }
-    ++unlocks;
+    ++bucket->unlocks;
     prune_locked(r,h);
-    pthread_mutex_unlock(&registry_lock); return 0;
+    pthread_mutex_unlock(&bucket->mutex); return 0;
 }
 static ABI int32_t rw_destroy(Rwlock **handle) {
     if (!handle) return error(EINVAL);
-    pthread_mutex_lock(&registry_lock);
-    if (!*handle) { pthread_mutex_unlock(&registry_lock); return 0; }
-    Rwlock *r=find_locked(*handle);
-    if (!r) { pthread_mutex_unlock(&registry_lock); return error(EINVAL); }
-    if (r->inflight || r->holders) { pthread_mutex_unlock(&registry_lock); return error(EBUSY); }
+    Rwlock *value=load_handle(handle);
+    if (!value) return 0;
+    RegistryBucket *bucket=lock_bucket(value);
+    Rwlock *r=find_locked(bucket,handle,value);
+    if (!r) { pthread_mutex_unlock(&bucket->mutex); return error(EINVAL); }
+    if (r->inflight || r->holders) { pthread_mutex_unlock(&bucket->mutex); return error(EBUSY); }
     int e=pthread_cond_destroy(&r->changed);
     if (!e) e=pthread_mutex_destroy(&r->gate);
     if (!e) {
-        Rwlock **link=&registry;
+        Rwlock **link=&bucket->head;
         while (*link!=r) link=&(*link)->next;
-        *link=r->next; free(r); *handle=(Rwlock *)(uintptr_t)1;
+        *link=r->next;
+        __atomic_store_n(handle,(Rwlock *)(uintptr_t)1,__ATOMIC_RELEASE);
+        free(r);
     }
-    pthread_mutex_unlock(&registry_lock); return error(e);
+    pthread_mutex_unlock(&bucket->mutex); return error(e);
 }
 uintptr_t runtime_rwlock_resolve(const char *name) {
     if (!strcmp(name,"6ULAa0fq4jA#libkernel")) return (uintptr_t)rw_init;
@@ -195,7 +247,16 @@ uintptr_t runtime_rwlock_resolve(const char *name) {
     return 0;
 }
 void runtime_rwlock_report(void) {
-    pthread_mutex_lock(&registry_lock);
+    size_t created=0, reads=0, writes=0, unlocks=0;
+    pthread_once(&registry_once,init_registry);
+    for (size_t i=0; i<REGISTRY_BUCKETS; ++i) {
+        RegistryBucket *bucket=&registry[i];
+        pthread_mutex_lock(&bucket->mutex);
+        created+=bucket->created;
+        reads+=bucket->reads;
+        writes+=bucket->writes;
+        unlocks+=bucket->unlocks;
+        pthread_mutex_unlock(&bucket->mutex);
+    }
     printf("Runtime: rwlocks created=%zu, reads=%zu, writes=%zu, unlocks=%zu\n",created,reads,writes,unlocks);
-    pthread_mutex_unlock(&registry_lock);
 }

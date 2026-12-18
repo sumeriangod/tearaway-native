@@ -84,7 +84,7 @@ add_custom_command(OUTPUT ${ALN_PAGE_ICON_SOURCE}
     COMMENT "Embedding the page icons")
 target_sources(aln_launcher_core PRIVATE ${ALN_PAGE_ICON_SOURCE})
 
-add_library(aln_launcher STATIC cheats_page.cpp dlc_page.cpp host.cpp incident_page.cpp launcher.cpp my_reports.cpp online_page.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp text_field.cpp trophy_page.cpp update_config.cpp
+add_library(aln_launcher STATIC cheats_page.cpp dlc_page.cpp host.cpp incident_page.cpp launcher.cpp my_reports.cpp online_page.cpp package_browser.cpp pipeline_report.cpp problem_dialog.cpp shift_key.cpp text_field.cpp trophy_page.cpp update_config.cpp
     updater/github_release.cpp updater/json.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_job.cpp updater/update_paths.cpp updater/update_platform.cpp
     updater/update_ui.cpp updater/update_zip.cpp updater/version.cpp)
@@ -201,6 +201,16 @@ target_compile_definitions(aln-incident-tests PRIVATE ALN_SOURCE_DIR="${PROJECT_
 target_link_libraries(aln-incident-tests PRIVATE aln_launcher_core)
 set_target_properties(aln-incident-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_compile_options(aln-incident-tests PRIVATE -Wall -Wextra)
+
+add_executable(aln-pipeline-report-tests EXCLUDE_FROM_ALL ../tests/pipeline_report_tests.cpp)
+set_target_properties(aln-pipeline-report-tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(aln-pipeline-report-tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/gpu/shim ${PROJECT_SOURCE_DIR}/gpu/shadps4
+    ${PROJECT_SOURCE_DIR}/gpu/third_party/gcn/include ${PROJECT_SOURCE_DIR}/gpu/third_party/xbyak
+    ${PROJECT_SOURCE_DIR}/gpu/third_party/half/include)
+target_compile_definitions(aln-pipeline-report-tests PRIVATE ALN_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_link_libraries(aln-pipeline-report-tests PRIVATE aln_launcher)
+target_compile_options(aln-pipeline-report-tests PRIVATE -Wall -Wextra)
 
 # The launcher window's placement, sizes per display scale, startup order, Escape handling, the Bug Report text field and
 # the Bug Report page, with Dear ImGui and no window or renderer. The test-engine hooks let the tests find items by label.

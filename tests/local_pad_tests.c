@@ -24,6 +24,7 @@ static int checks, failures;
 #define BTN_OPTIONS 0x8u
 #define BTN_UP 0x10u
 #define BTN_DOWN 0x40u
+#define BTN_L2 0x100u
 #define BTN_R2 0x200u
 #define BTN_L1 0x400u
 #define BTN_R1 0x800u
@@ -144,14 +145,15 @@ static uint32_t buttons(int32_t handle, uint8_t *connected) {
     return b;
 }
 
-typedef struct { uint32_t buttons; uint8_t r2; float orientation[4], angular_velocity[3]; } AimSample;
+typedef struct { uint32_t buttons; uint8_t l2, r2, right_x, right_y; float orientation[4], acceleration[3], angular_velocity[3]; } AimSample;
 
 static AimSample read_aim(int32_t handle) {
     uint8_t data[120]={0};
     CHECK(((Read)pad("scePadReadState"))(handle,data)==0);
-    AimSample sample={.r2=data[9]};
+    AimSample sample={.l2=data[8],.r2=data[9],.right_x=data[6],.right_y=data[7]};
     memcpy(&sample.buttons,data,sizeof(sample.buttons));
     memcpy(sample.orientation,data+12,sizeof(sample.orientation));
+    memcpy(sample.acceleration,data+28,sizeof(sample.acceleration));
     memcpy(sample.angular_velocity,data+40,sizeof(sample.angular_velocity));
     return sample;
 }
@@ -248,6 +250,41 @@ static void right_stick(Virtual v, int x, int y) {
     CHECK(SDL_SetJoystickVirtualAxis(v.joystick,SDL_GAMEPAD_AXIS_RIGHTX,(Sint16)x));
     CHECK(SDL_SetJoystickVirtualAxis(v.joystick,SDL_GAMEPAD_AXIS_RIGHTY,(Sint16)y));
     SDL_UpdateJoysticks();
+}
+
+static void xbox_world_tilt_test(Virtual xbox, int32_t handle) {
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,-32768));
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-32768));
+    SDL_UpdateJoysticks();
+    right_stick(xbox,32767,0);
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,32767));
+    SDL_UpdateJoysticks();
+    read_aim(handle);
+    SDL_Delay(50);
+    const AimSample world=read_aim(handle);
+    CHECK(!(world.buttons & BTN_L2) && world.l2==0);
+    CHECK(world.right_x==128 && world.right_y==128);
+    CHECK(fabsf(world.orientation[2])>0.02f);
+    CHECK(fabsf(world.acceleration[0])>0.04f);
+    CHECK(fabsf(world.angular_velocity[2])>0.1f);
+    CHECK(!(world.buttons & BTN_R2) && world.r2==0);
+
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_LEFT_TRIGGER,-32768));
+    SDL_UpdateJoysticks();
+    const AimSample level=read_aim(handle);
+    CHECK(level.orientation[2]==0.0f && level.acceleration[0]==0.0f);
+
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,32767));
+    SDL_UpdateJoysticks();
+    read_aim(handle);
+    SDL_Delay(50);
+    const AimSample light=read_aim(handle);
+    CHECK((light.buttons & BTN_R2) && light.r2>0);
+    CHECK(fabsf(light.orientation[1])>0.02f);
+    CHECK(light.acceleration[0]==0.0f);
+    CHECK(SDL_SetJoystickVirtualAxis(xbox.joystick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-32768));
+    right_stick(xbox,0,0);
+    read_aim(handle);
 }
 
 typedef struct { uint32_t buttons; uint16_t x,y; uint8_t count,id,rx,ry; } TouchSample;
@@ -1451,6 +1488,7 @@ int main(int argc, char **argv) {
     runtime_pad_prompt_camera(0);
     runtime_pad_prompt_controller(xbox.id);
     CHECK(runtime_pad_auto_prompts()==TEARAWAY_PAD_PROMPTS_XBOX);
+    xbox_world_tilt_test(xbox,p1);
     /* Bounce on successive drums while running diagonally. Each RB press is a
      * touchpad click, with no R1 press and no change to the movement axes. */
     left_stick(xbox,24000,-24000);

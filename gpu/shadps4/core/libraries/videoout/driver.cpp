@@ -645,6 +645,13 @@ void VideoOutDriver::Flip(const Request& req) {
                         AlnStats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(AlnStats::reduced_draws.exchange(0)) / frames : 0.0,
                         frames ? double(AlnStats::scene_draws.exchange(0)) / frames : 0.0);
+            const u64 stream_copies = AlnStats::read_only_stream_copies.exchange(0);
+            if (stream_copies) {
+                std::printf("Read-only streams: %llu of %llu uploads reused, %llu bytes saved\n",
+                            static_cast<unsigned long long>(AlnStats::read_only_stream_reuses.exchange(0)),
+                            static_cast<unsigned long long>(stream_copies),
+                            static_cast<unsigned long long>(AlnStats::read_only_stream_bytes_saved.exchange(0)));
+            }
             presenter->ReportCompilerStats();
             Vulkan::WaitDiagnostics::Report();
             // Frame pacing: spread of the guest flip intervals (judder that the mean hides).

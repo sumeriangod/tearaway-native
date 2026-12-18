@@ -138,7 +138,7 @@ public:
     void WarmUp(const std::function<void(u32 done, u32 total)>& progress = {});
     /// aln: the same load on low-priority threads while the game runs; the GPU thread takes
     /// the results a few at a time (PumpWarmUp). False when it cannot (zip archive store).
-    bool StartBackgroundWarmUp();
+    bool StartBackgroundWarmUp(bool from_catalog = false);
     // Keep using the warm-up pool while the loading screen owns the renderer.
     bool WaitForStartupWarmUp(const std::function<void(u32, u32)>& progress,
                               bool catalog_update = false);
@@ -146,11 +146,6 @@ public:
     void StartOnDemand();
     void Sync();
     void ReportCompilerStats();
-
-    bool LoadComputePipeline(Serialization::Archive& ar, bool from_catalog = false);
-    bool LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog = false,
-                              std::shared_ptr<GraphicsPipeline>* equivalent = nullptr);
-    bool LoadPipelineStage(Serialization::Archive& ar, size_t stage, bool from_catalog);
 
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
                                                 const PreparedDraw* prepared = nullptr);
@@ -186,6 +181,12 @@ public:
     }
 
 private:
+    bool LoadComputePipeline(Serialization::Archive& ar, bool from_catalog = false);
+    bool LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog = false,
+                              std::shared_ptr<GraphicsPipeline>* equivalent = nullptr);
+    bool LoadPipelineStage(u64 hash, size_t stage, bool from_catalog);
+    bool WarmStagedCatalog(u32 expected, const std::function<void(u32, u32)>& progress);
+
     bool QueueShader(Program& program, Shader::HwStage stage, Shader::SwStage l_stage,
                      const Shader::ShaderParams& params, Shader::RuntimeInfo runtime_info,
                      Shader::Backend::Bindings binding, size_t permutation, bool initial,

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdint>
 #include <span>
 
 #include <boost/container/small_vector.hpp>
@@ -74,7 +76,9 @@ void Pipeline::TraceUse(u64 groups) const {
 
 
 void Pipeline::BindResources(DescriptorWrites& set_writes,
-                             const Shader::PushData& push_data) const {
+                             const Shader::PushData& push_data,
+                             std::span<const vk::DescriptorImageInfo> image_infos,
+                             std::span<const vk::DescriptorBufferInfo> buffer_infos) const {
     const auto bind_point =
         IsCompute() ? vk::PipelineBindPoint::eCompute : vk::PipelineBindPoint::eGraphics;
     const auto stage_flags = IsCompute() ? vk::ShaderStageFlagBits::eCompute : AllGraphicsStageBits;
@@ -98,29 +102,61 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
             });
             return;
         }
-        // Writes and the infos they point to are laid out in the recording chunk, with the
-        // pointers already aimed at those copies: the command only carries a span.
-        size_t bytes = set_writes.size() * sizeof(vk::WriteDescriptorSet) + 64;
-        for (const auto& write : set_writes) {
-            bytes += write.descriptorCount *
-                         (sizeof(vk::DescriptorBufferInfo) + sizeof(vk::DescriptorImageInfo) +
-                          sizeof(vk::BufferView)) +
-                     32;
+        // Batch arrays owned by the rasterizer (MediEvil Dan's Revival, e0c7566).
+        const auto covered = [](const auto* first, u32 count, auto infos) {
+            if (!first) {
+                return true;
+            }
+            const auto offset = reinterpret_cast<std::uintptr_t>(first) -
+                                reinterpret_cast<std::uintptr_t>(infos.data());
+            return count != 0 && offset < infos.size_bytes() && offset % sizeof(*first) == 0 &&
+                   count <= (infos.size_bytes() - offset) / sizeof(*first);
+        };
+        const size_t writes_bytes = set_writes.size() * sizeof(vk::WriteDescriptorSet) + 64;
+        const size_t bulk_bytes = writes_bytes + image_infos.size_bytes() + buffer_infos.size_bytes();
+        const bool bulk = bulk_bytes + 1024 <= RecordChunk::Capacity &&
+                          std::ranges::all_of(set_writes, [&](const auto& write) {
+                              return !write.pNext && !write.pTexelBufferView &&
+                                     covered(write.pBufferInfo, write.descriptorCount, buffer_infos) &&
+                                     covered(write.pImageInfo, write.descriptorCount, image_infos);
+                          });
+        size_t bytes = bulk ? bulk_bytes : writes_bytes;
+        if (!bulk) {
+            for (const auto& write : set_writes) {
+                bytes += write.descriptorCount *
+                             (sizeof(vk::DescriptorBufferInfo) + sizeof(vk::DescriptorImageInfo) +
+                              sizeof(vk::BufferView)) +
+                         32;
+            }
         }
         scheduler.ReserveRecordData(bytes);
         const auto writes = scheduler.RecordData(std::span<const vk::WriteDescriptorSet>{set_writes});
-        auto* patched = const_cast<vk::WriteDescriptorSet*>(writes.data());
-        for (size_t i = 0; i < writes.size(); ++i) {
-            auto& write = patched[i];
-            if (write.pBufferInfo) {
-                write.pBufferInfo = scheduler.RecordData(std::span{write.pBufferInfo, write.descriptorCount}).data();
+        auto patched = std::span{const_cast<vk::WriteDescriptorSet*>(writes.data()), writes.size()};
+        if (bulk) {
+            const auto images = scheduler.RecordData(image_infos);
+            const auto buffers = scheduler.RecordData(buffer_infos);
+            for (auto& write : patched) {
+                if (write.pBufferInfo) {
+                    write.pBufferInfo = buffers.data() + (write.pBufferInfo - buffer_infos.data());
+                }
+                if (write.pImageInfo) {
+                    write.pImageInfo = images.data() + (write.pImageInfo - image_infos.data());
+                }
             }
-            if (write.pImageInfo) {
-                write.pImageInfo = scheduler.RecordData(std::span{write.pImageInfo, write.descriptorCount}).data();
-            }
-            if (write.pTexelBufferView) {
-                write.pTexelBufferView =
-                    scheduler.RecordData(std::span{write.pTexelBufferView, write.descriptorCount}).data();
+        } else {
+            for (auto& write : patched) {
+                if (write.pBufferInfo) {
+                    write.pBufferInfo =
+                        scheduler.RecordData(std::span{write.pBufferInfo, write.descriptorCount}).data();
+                }
+                if (write.pImageInfo) {
+                    write.pImageInfo =
+                        scheduler.RecordData(std::span{write.pImageInfo, write.descriptorCount}).data();
+                }
+                if (write.pTexelBufferView) {
+                    write.pTexelBufferView =
+                        scheduler.RecordData(std::span{write.pTexelBufferView, write.descriptorCount}).data();
+                }
             }
         }
         scheduler.Record([bind_point, layout, writes](vk::CommandBuffer cmdbuf) {

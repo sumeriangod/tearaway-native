@@ -167,7 +167,7 @@ set(SHADER_CATALOG_100 "${CMAKE_CURRENT_SOURCE_DIR}/shader_recipes/CUSA00562-1.0
 set(SHADER_CATALOG_104 "${CMAKE_CURRENT_SOURCE_DIR}/shader_recipes/CUSA00562-1.04.bin")
 # ThinLTO hashes the .incbin paths in the IR, so it can reuse an earlier catalog
 # even after Ninja rebuilds this file. Assemble the bytes at compile time.
-set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_shader_recipes.cpp PROPERTIES
+set_source_files_properties(shadps4/video_core/renderer_vulkan/vk_shader_catalog.cpp PROPERTIES
     COMPILE_OPTIONS "$<$<AND:$<PLATFORM_ID:Windows>,$<CONFIG:Release>>:-fno-lto>"
     COMPILE_DEFINITIONS "TEARAWAY_SHADER_CATALOG_100=\"${SHADER_CATALOG_100}\";TEARAWAY_SHADER_CATALOG_104=\"${SHADER_CATALOG_104}\""
     OBJECT_DEPENDS "${SHADER_CATALOG_100};${SHADER_CATALOG_104}")
