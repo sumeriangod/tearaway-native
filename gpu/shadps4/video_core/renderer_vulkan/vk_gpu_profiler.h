@@ -3,6 +3,7 @@
 // written where each of them starts (and at the frame end); the time to the next timestamp is
 // charged to its label, barriers and copies recorded in between included. Results are read four
 // frames later and printed every 5 s: GPU ms per frame by label.
+// ALN_GPU_PROFILE=temporal records only the temporal upscaler and its output copy.
 
 #pragma once
 
@@ -23,8 +24,12 @@ class Scheduler;
 
 class GpuProfiler {
 public:
-    /// The profiler when ALN_GPU_PROFILE=1, else null.
+    /// Full render-pass profiling, when ALN_GPU_PROFILE=1.
     static GpuProfiler* Get() noexcept {
+        return instance_ptr && !instance_ptr->temporal_only ? instance_ptr : nullptr;
+    }
+    /// The temporal upscaler and frame boundaries are measured in either mode.
+    static GpuProfiler* GetForTemporal() noexcept {
         return instance_ptr;
     }
     static void Init(const Instance& instance, Scheduler& scheduler);
@@ -51,14 +56,19 @@ public:
     [[nodiscard]] bool Records(const Scheduler* other) const noexcept {
         return other == &scheduler;
     }
+    [[nodiscard]] bool IsTemporalOnly() const noexcept {
+        return temporal_only;
+    }
 
     /// At the display pass: closes the frame's last segment, reads an old frame's results.
     void BeginFrame();
+    void RecordTemporalCpu(std::chrono::steady_clock::duration acquire,
+                           std::chrono::steady_clock::duration recording);
 
 private:
-    GpuProfiler(const Instance& instance, Scheduler& scheduler);
+    GpuProfiler(const Instance& instance, Scheduler& scheduler, bool temporal_only);
     void WriteTimestamp(u64 key);
-    void Collect(u32 slice);
+    bool Collect(u32 slice);
     void Print();
 
     static constexpr u32 NumSlices = 4;
@@ -67,6 +77,7 @@ private:
 
     vk::Device device;
     Scheduler& scheduler;
+    bool temporal_only;
     vk::UniqueQueryPool pool;
     double period_ns = 1.0;
     u32 slice = 0;
@@ -81,6 +92,9 @@ private:
     std::unordered_map<u64, Total> totals;
     u64 frames = 0;
     u64 current = 0;
+    u64 temporal_cpu_frames = 0;
+    double temporal_cpu_acquire_ms = 0;
+    double temporal_cpu_recording_ms = 0;
     std::chrono::steady_clock::time_point window = std::chrono::steady_clock::now();
 };
 

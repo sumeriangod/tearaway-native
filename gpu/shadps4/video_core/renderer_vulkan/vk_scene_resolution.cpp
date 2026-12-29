@@ -139,6 +139,8 @@ void SceneTargets::Transition(Entry& e, vk::ImageAspectFlags aspect, vk::ImageLa
         .srcAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
         .dstStageMask = stages, .dstAccessMask = access,
         .oldLayout = e.layout, .newLayout = layout,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = e.image, .subresourceRange = {aspect, 0, 1, 0, 1},
     };
     scheduler.Record([barrier](vk::CommandBuffer cmd) {
@@ -153,7 +155,7 @@ void SceneTargets::Copy(Entry& e, VideoCore::Image& original, bool to_native) {
                                      original};
     const vk::Image src = to_native ? vk::Image(e.image) : original.GetImage();
     const vk::Image dst = to_native ? original.GetImage() : vk::Image(e.image);
-    if (ShaderResampled(original)) {
+    if (!e.raster_extent.width && ShaderResampled(original)) {
         constexpr auto read_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
         constexpr auto write_layout = vk::ImageLayout::eDepthStencilAttachmentOptimal;
         constexpr auto read_stage = vk::PipelineStageFlagBits2::eFragmentShader;
@@ -195,6 +197,20 @@ void SceneTargets::Copy(Entry& e, VideoCore::Image& original, bool to_native) {
     for (auto aspect : {vk::ImageAspectFlagBits::eColor, vk::ImageAspectFlagBits::eDepth,
                         vk::ImageAspectFlagBits::eStencil}) {
         if (!(original.aspect_mask & aspect)) continue;
+        if (e.raster_extent.width) {
+            // MSAA images have the same sample count. Preserve all samples and copy the
+            // rendered rectangle without stretching it into the native guest image.
+            const vk::ImageCopy region{
+                .srcSubresource = {aspect, 0, 0, 1},
+                .dstSubresource = {aspect, 0, 0, 1},
+                .extent = e.image.image_ci.extent,
+            };
+            scheduler.Record([src, dst, region](vk::CommandBuffer cmd) {
+                cmd.copyImage(src, vk::ImageLayout::eTransferSrcOptimal, dst,
+                              vk::ImageLayout::eTransferDstOptimal, region);
+            });
+            continue;
+        }
         const vk::ImageBlit region{
             .srcSubresource = {aspect, to_native ? 0u : e.level, 0, 1},
             .srcOffsets = std::array{vk::Offset3D{}, to_native ? reduced : native},
@@ -378,34 +394,70 @@ vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil) {
     resample_pipelines.emplace_back(key, std::move(pipeline));
     return result;
 }
-SceneTargets::Entry& SceneTargets::Get(VideoCore::ImageId id, u32 level) {
+void SceneTargets::RetireEntry(std::unique_ptr<Entry> entry) {
+    for (auto& recent_entry : recent) {
+        if (recent_entry.second == entry.get()) recent_entry = {};
+    }
+    scheduler.DeferOperation([entry = std::move(entry)] {});
+}
+SceneTargets::Entry& SceneTargets::Get(VideoCore::ImageId id, u32 level, vk::Extent2D raster_extent,
+                                       bool load_contents) {
     auto& original = *lookup(id, 0);
     const u64 key = Key(original.image_uid, level);
+    const auto matches = [&](const Entry& entry) {
+        return entry.raster_extent == raster_extent && entry.native_image == original.GetImage();
+    };
     // A draw has up to six targets, mostly the same as the previous draw's.
     for (const auto& [recent_key, recent_entry] : recent) {
-        if (recent_entry && recent_key == key) {
-            if (!recent_entry->state.valid) Copy(*recent_entry, original, false);
+        if (recent_entry && recent_key == key && matches(*recent_entry)) {
+            if (load_contents && !recent_entry->state.valid) Copy(*recent_entry, original, false);
             return *recent_entry;
+        }
+    }
+    if (raster_extent.width && !entries.contains(key)) {
+        // A new level can retire the guest targets. Release the corresponding proxy when
+        // the GPU is done with it, even if the configured scale has stayed the same.
+        for (auto it = entries.begin(); it != entries.end();) {
+            auto& candidate = it->second;
+            if (candidate->raster_extent.width && !lookup(candidate->source, candidate->uid)) {
+                tracked.erase(candidate->uid);
+                RetireEntry(std::move(candidate));
+                it = entries.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     auto& entry = entries[key];
     original.scene_proxy = true;
+    if (entry && !matches(*entry)) {
+        if (entry->state.dirty && entry->native_image == original.GetImage()) {
+            Copy(*entry, original, true);
+        }
+        RetireEntry(std::move(entry));
+    }
     if (!entry) {
         entry = std::make_unique<Entry>();
         entry->source = id;
         entry->uid = original.image_uid;
         entry->level = level;
+        entry->raster_extent = raster_extent;
+        entry->native_image = original.GetImage();
         entry->image = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
         auto ci = original.backing->image.image_ci;
         ci.pNext = nullptr;
-        const auto proxy = ProxySize(original, level);
-        ci.extent = vk::Extent3D{proxy.width, proxy.height, 1};
+        if (raster_extent.width) {
+            ci.extent = vk::Extent3D{raster_extent.width, raster_extent.height, 1};
+        } else {
+            const auto proxy = ProxySize(original, level);
+            ci.extent = vk::Extent3D{proxy.width, proxy.height, 1};
+        }
         ci.mipLevels = 1;
         entry->image.Create(ci);
         tracked.insert(original.image_uid);
     }
     recent[recent_next++ % recent.size()] = {key, entry.get()};
-    if (!entry->state.valid) Copy(*entry, original, false);
+    if (load_contents && !entry->state.valid) Copy(*entry, original, false);
     return *entry;
 }
 vk::ImageView SceneTargets::View(Entry& e, const VideoCore::Image& original,
@@ -424,9 +476,10 @@ vk::ImageView SceneTargets::View(Entry& e, const VideoCore::Image& original,
     return result;
 }
 SceneTargets::Target SceneTargets::Attachment(VideoCore::ImageId id,
-                                               const VideoCore::ImageViewInfo& info) {
+                                               const VideoCore::ImageViewInfo& info,
+                                               vk::Extent2D raster_extent, bool load_contents) {
     auto& original = *lookup(id, 0);
-    auto& e = Get(id, info.range.base.level);
+    auto& e = Get(id, info.range.base.level, raster_extent, load_contents);
     const bool depth = original.info.props.is_depth;
     const auto layout = depth ? vk::ImageLayout::eDepthStencilAttachmentOptimal
                               : vk::ImageLayout::eColorAttachmentOptimal;
@@ -443,12 +496,41 @@ SceneTargets::Target SceneTargets::Attachment(VideoCore::ImageId id,
     attachment_info.is_storage = true; // include stencil in attachment views
     return {e.image, View(e, original, attachment_info), e.layout, e.image.image_ci.usage};
 }
+SceneTargets::Entry* SceneTargets::FindRasterSource(const VideoCore::Image& original,
+                                                    vk::Extent2D extent) {
+    if (!original.scene_proxy || !extent.width || !extent.height) return nullptr;
+    const auto it = entries.find(Key(original.image_uid, 0));
+    if (it == entries.end()) return nullptr;
+    auto& entry = *it->second;
+    return entry.raster_extent == extent && entry.native_image == original.GetImage() &&
+                   entry.state.valid ? &entry : nullptr;
+}
+vk::Image SceneTargets::RasterResolveSource(const VideoCore::Image& original, vk::Extent2D extent) {
+    auto* entry = FindRasterSource(original, extent);
+    if (!entry) return {};
+    constexpr auto layout = vk::ImageLayout::eTransferSrcOptimal;
+    if (entry->layout != layout) {
+        Transition(*entry, original.aspect_mask, layout, vk::PipelineStageFlagBits2::eResolve,
+                   vk::AccessFlagBits2::eTransferRead);
+    }
+    return entry->image;
+}
+vk::ImageView SceneTargets::RasterDepthSource(const VideoCore::Image& original, vk::Extent2D extent) {
+    auto* entry = FindRasterSource(original, extent);
+    if (!entry || !(entry->image.image_ci.usage & vk::ImageUsageFlagBits::eSampled)) return {};
+    constexpr auto layout = vk::ImageLayout::eDepthStencilReadOnlyOptimal;
+    if (entry->layout != layout) {
+        Transition(*entry, original.aspect_mask, layout, vk::PipelineStageFlagBits2::eComputeShader,
+                   vk::AccessFlagBits2::eShaderSampledRead);
+    }
+    return View(*entry, original, VideoCore::ImageViewInfo{});
+}
 bool SceneTargets::ProxyCurrent(const VideoCore::Image& image, u32 level, u32 levels) const {
     if (copying || !image.scene_proxy || image.info.props.is_depth || levels != 1) {
         return false;
     }
     const auto it = entries.find(Key(image.image_uid, level));
-    return it != entries.end() && it->second->state.valid;
+    return it != entries.end() && !it->second->raster_extent.width && it->second->state.valid;
 }
 vk::ImageLayout SceneTargets::PrepareSample(const VideoCore::Image& image, u32 level) {
     auto& e = *entries.find(Key(image.image_uid, level))->second;

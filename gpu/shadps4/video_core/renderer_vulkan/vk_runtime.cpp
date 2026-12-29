@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <chrono>
 #include <boost/container/small_vector.hpp>
 #include "aln_graphics.h"
 #include "aln_settings.h"
@@ -241,8 +242,8 @@ bool Runtime::Transit(VideoCore::Image* image, vk::ImageLayout dst_layout,
 }
 
 Runtime::TransferMark::TransferMark(Runtime& runtime, const char* what,
-                                    const VideoCore::Image& image) {
-    profiler = GpuProfiler::Get();
+                                    const VideoCore::Image& image, bool temporal) {
+    profiler = temporal ? GpuProfiler::GetForTemporal() : GpuProfiler::Get();
     if (!profiler || !profiler->Records(&runtime.scheduler)) {
         profiler = nullptr;
         return;
@@ -259,7 +260,7 @@ Runtime::TransferMark::TransferMark(Runtime& runtime, const char* what,
 }
 
 Runtime::TransferMark::~TransferMark() {
-    if (profiler && resume) {
+    if (profiler && (resume || profiler->IsTemporalOnly())) {
         profiler->Resume(resume);
     }
 }
@@ -696,10 +697,15 @@ std::array<float, 2> Runtime::BeginTemporalScene(u64 image_uid, vk::Extent2D ren
 }
 
 void Runtime::ResolveScaledScene(VideoCore::Image& src, VideoCore::Image& dst,
-                                 vk::Extent2D raster_extent, VideoCore::Image* scene_depth) {
+                                 vk::Extent2D raster_extent, VideoCore::Image* scene_depth,
+                                 vk::Image resolve_source) {
     const vk::Extent3D extent{raster_extent.width, raster_extent.height, 1};
     constexpr auto format = vk::Format::eR16G16B16A16Sfloat;
-    if (!scene_resolve.image) {
+    if (!scene_resolve.image || scene_resolve.image_ci.extent != extent) {
+        if (scene_resolve.image) {
+            scheduler.Finish();
+            scene_resolve_view.reset();
+        }
         scene_resolve = VideoCore::UniqueImage(instance.GetDevice(), instance.GetAllocator());
         scene_resolve.Create({
             .imageType = vk::ImageType::e2D,
@@ -715,8 +721,6 @@ void Runtime::ResolveScaledScene(VideoCore::Image& src, VideoCore::Image& dst,
         std::printf("3D render scale: %ux%u -> %ux%u before DOF and HUD\n", extent.width, extent.height,
                     dst.info.size.width, dst.info.size.height);
     }
-    ASSERT(scene_resolve.image_ci.extent == extent);
-
     const auto& graphics = AlnSettings::Get();
     const bool use_fsr = graphics.upscaler == AlnGraphics::Upscaler::Fsr1;
     const bool use_temporal = scene_depth && scene_fsr31 && temporal_scene_uid == src.image_uid &&
@@ -760,7 +764,7 @@ void Runtime::ResolveScaledScene(VideoCore::Image& src, VideoCore::Image& dst,
     };
     const vk::ImageCopy copy{layers, {}, layers, {}, {output.width, output.height, 1}};
     const TransferMark mark{*this, "scaled world resolve", src};
-    const auto resolve_scene = [source = src.GetImage(), scratch = vk::Image(scene_resolve),
+    const auto resolve_scene = [source = resolve_source, scratch = vk::Image(scene_resolve),
                                 resolve](vk::CommandBuffer cmdbuf, bool sampled) {
         constexpr auto compute = vk::PipelineStageFlagBits2::eComputeShader;
         constexpr auto sample = vk::AccessFlagBits2::eShaderSampledRead;
@@ -787,24 +791,34 @@ void Runtime::ResolveScaledScene(VideoCore::Image& src, VideoCore::Image& dst,
     if (use_temporal) {
         auto reconstructed = scene_fsr31->Result();
         if (!reconstructed) {
-            if (Transit(scene_depth, vk::ImageLayout::eDepthStencilReadOnlyOptimal,
-                        vk::PipelineStageFlagBits2::eComputeShader,
-                        vk::AccessFlagBits2::eShaderSampledRead)) {
-                FlushBarriers();
+            auto view = scene_targets ? scene_targets->RasterDepthSource(*scene_depth, raster_extent)
+                                      : vk::ImageView{};
+            if (!view) {
+                if (Transit(scene_depth, vk::ImageLayout::eDepthStencilReadOnlyOptimal,
+                            vk::PipelineStageFlagBits2::eComputeShader,
+                            vk::AccessFlagBits2::eShaderSampledRead)) {
+                    FlushBarriers();
+                }
+                VideoCore::ImageViewInfo depth_info{};
+                depth_info.format = vk::Format::eR32Sfloat;
+                depth_info.type = AmdGpu::ImageType::Color2DMsaa;
+                view = *scene_depth->FindView(depth_info, false).image_view;
             }
-            VideoCore::ImageViewInfo depth_info{};
-            depth_info.format = vk::Format::eR32Sfloat;
-            depth_info.type = AmdGpu::ImageType::Color2DMsaa;
-            const auto view = *scene_depth->FindView(depth_info, false).image_view;
+            using Clock = std::chrono::steady_clock;
+            auto* profiler = GpuProfiler::GetForTemporal();
+            const auto start = profiler ? Clock::now() : Clock::time_point{};
             const auto cmd = scheduler.CommandBuffer();
+            const auto acquired = profiler ? Clock::now() : Clock::time_point{};
             resolve_scene(cmd, true);
             reconstructed = scene_fsr31->Render(
                 cmd, scene_resolve, *scene_resolve_view, view,
                 graphics.rcas ? graphics.rcas_strength.load() / 100.f : 0.f);
+            if (profiler) profiler->RecordTemporalCpu(acquired - start, Clock::now() - acquired);
             scheduler.GetBoundState().Invalidate();
         }
         if (reconstructed) {
             scene_fsr_applied = true;
+            const TransferMark writeback{*this, "temporal output copy", dst, true};
             scheduler.Record([reconstructed, destination = dst.GetImage(), copy](vk::CommandBuffer cmd) {
                 cmd.copyImage(reconstructed, transfer_src, destination, transfer_dst, copy);
             });
@@ -848,8 +862,10 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                                   : needs_resolve ? vk::PipelineStageFlagBits2::eResolve
                                                   : vk::PipelineStageFlagBits2::eCopy;
 
-    bool needs_flush = Transit(src, vk::ImageLayout::eTransferSrcOptimal, dst_stage,
-                               vk::AccessFlagBits2::eTransferRead);
+    const auto compact_source = scaled && scene_targets
+        ? scene_targets->RasterResolveSource(*src, raster_extent) : vk::Image{};
+    bool needs_flush = !compact_source && Transit(src, vk::ImageLayout::eTransferSrcOptimal,
+                                                   dst_stage, vk::AccessFlagBits2::eTransferRead);
     needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal, dst_stage,
                            vk::AccessFlagBits2::eTransferWrite);
     if (needs_flush) {
@@ -865,7 +881,8 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
         return;
     }
     if (scaled) {
-        ResolveScaledScene(*src, *dst, raster_extent, scene_depth);
+        ResolveScaledScene(*src, *dst, raster_extent, scene_depth,
+                           compact_source ? compact_source : src->GetImage());
     } else if (!needs_resolve) {
         const vk::ImageCopy region = {
             .srcSubresource{
@@ -956,6 +973,9 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
         return;
     }
     ASSERT_MSG(!image->info.props.is_depth, "Swapping samples is only valid for color images");
+    if (scene_targets && image->scene_proxy) {
+        scene_targets->NativeAccess(*image, vk::AccessFlagBits2::eMemoryWrite);
+    }
     VideoCore::Image::BackingImage* new_backing;
     auto it = std::ranges::find(backing_images, num_samples,
                                 &VideoCore::Image::BackingImage::num_samples);

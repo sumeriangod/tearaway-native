@@ -23,13 +23,16 @@
 #include "video_core/renderer_vulkan/vk_shader_recipes.h"
 #include "common/thread.h"
 #include "aln_overlay.h"
+#include "aln_runtime_perf.h"
 #include "aln_toggles.h"
 #include "aln_perf_counters.h"
 #include "core/emulator_settings.h"
+#include "log_line.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/passes/spawn_loop_bound.h"
 #include "shader_recompiler/ir/passes/wave64_revision.h"
+#include "tear_chapter_load.h"
 #include "tearaway_product.h"
 #include "video_core/cache_files.h"
 #include "video_core/cache_storage.h"
@@ -568,6 +571,19 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedComputePipeline(
 }
 
 namespace {
+// First chapter batch from the 1.00 NVIDIA capture. Names are the remapped local cache keys.
+constexpr std::array<std::string_view, 5> MonolithPipelineNames{
+    "g_0x15da944dda2bddc2",
+    "g_0x2e5495b0d665a0ec",
+    "g_0x521ec24f326f231e",
+    "g_0xa1126690dbe2b88f",
+    "g_0xf77426834ee4b9f8",
+};
+
+bool IsMonolithPipeline(std::string_view name) {
+    return std::ranges::find(MonolithPipelineNames, name) != MonolithPipelineNames.end();
+}
+
 std::string GraphicsBlobName(u64 hash) {
     return fmt::format("g_{:#018x}", hash);
 }
@@ -1397,6 +1413,7 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     const auto slots = ShaderRecipes::MaterializeShaders(*catalog, pools, profile, reusable, advance);
     u32 reused = 0;
     u32 built = 0;
+    u32 deferred = 0;
     u32 shared = 0, additional = 0;
     NativePipelines groups;
     const bool shader_writes_finished = db.WaitForWrites();
@@ -1421,9 +1438,27 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
             const auto update = [&](u32 ready, u32) {
                 progress(num_shaders + std::min(ready, num_pipelines), total);
             };
+            const auto* chapter_warmup = std::getenv("TEARAWAY_CHAPTER_PIPELINES");
+            const bool skip_monolith = chapter_warmup && std::string_view{chapter_warmup} == "1" &&
+                game.GameSerial() == TEARAWAY_TITLE_ID &&
+                (game.AppVer() == "1.00" || game.AppVer() == "01.00") &&
+                instance.GetVendorID() == 0x10de &&
+                std::ranges::all_of(MonolithPipelineNames, [&](std::string_view name) {
+                    return std::ranges::find(staged, name) != staged.end();
+                });
+            const u32 monolith_count = skip_monolith ? u32(MonolithPipelineNames.size()) : 0;
+            const u32 startup_count = num_pipelines - monolith_count;
             if (staged.size() == num_pipelines && db.WaitForWrites() &&
-                WarmStagedCatalog(num_pipelines, update)) {
-                built = num_pipelines;
+                WarmStagedCatalog(startup_count, skip_monolith, update)) {
+                built = startup_count;
+                deferred = monolith_count;
+                if (deferred) {
+                    monolith_warmup_pending = true;
+                    tear_track_chapter_loads();
+                    aln_log_linef(stdout, "Chapter warm-up: t01_l01 staged %u pipeline keys for loading",
+                                  deferred);
+                    progress(total, total);
+                }
             } else {
                 // Republishing during the ordered pass keeps only successfully built keys.
                 for (const auto& name : staged) {
@@ -1439,7 +1474,7 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
             }
             return !stored.empty();
         };
-        if (built != num_pipelines) {
+        if (built + deferred != num_pipelines) {
             for (auto& bytes : catalog->pipelines) {
                 SCOPE_EXIT { advance(); };
                 auto entry = ReadCatalogPipeline(std::move(bytes), slots);
@@ -1493,8 +1528,8 @@ bool PipelineCache::PrepareFirstRun(const std::function<void(u32, u32)>& progres
     }
     db.FinishPreload();
     FlushFastStartMetadata();
-    if (shader_writes_finished && slots.size() == num_shaders && built + reused == num_pipelines &&
-        db.WaitForWrites()) {
+    if (shader_writes_finished && slots.size() == num_shaders &&
+        built + reused + deferred == num_pipelines && db.WaitForWrites()) {
         const auto files = db.ListPreparedFiles();
         Serialization::Archive inventory;
         Serialization::Writer{inventory}.Write(files);
@@ -1541,6 +1576,25 @@ void PipelineCache::NoteStartupPipeline(std::string_view blob_name) {
             Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "startup_order",
                                                std::move(*snapshot));
         }
+    }
+}
+
+void PipelineCache::NoteChapterPipeline(char type, u64 key) {
+    const u32 chapter = tear_active_chapter();
+    if (!chapter) {
+        return;
+    }
+    if (chapter != inventory_chapter) {
+        chapter_graphics.clear();
+        chapter_compute.clear();
+        inventory_chapter = chapter;
+        aln_log_linef(stdout, "Chapter inventory: entered t%02u_l%02u", chapter / 100, chapter % 100);
+    }
+    auto& seen = type == 'g' ? chapter_graphics : chapter_compute;
+    if (seen.insert(key).second) {
+        // Keep the inventory in the run log even when closing the window exits immediately.
+        aln_log_linef(stdout, "Chapter pipeline: t%02u_l%02u %c_0x%016llx", chapter / 100,
+                      chapter % 100, type, static_cast<unsigned long long>(key));
     }
 }
 
@@ -1608,6 +1662,7 @@ struct PipelineCache::BackgroundWarmup {
     u64 pump_ns = 0, pump_max_ns = 0, pump_gap_max_ns = 0;
     u32 batches = 0;
     bool from_catalog = false;
+    bool from_chapter = false;
     bool finished = false;
     bool seek_penalty = false;
     bool incomplete_binaries = false;
@@ -1629,8 +1684,9 @@ void PipelineCache::MarkGameOwnedCompute(const ComputePipelineKey& key) {
     }
 }
 
-bool PipelineCache::WarmStagedCatalog(u32 expected, const std::function<void(u32, u32)>& progress) {
-    if (!StartBackgroundWarmUp(true) || !background) {
+bool PipelineCache::WarmStagedCatalog(u32 expected, bool skip_monolith,
+                                      const std::function<void(u32, u32)>& progress) {
+    if (!StartBackgroundWarmUp(true, skip_monolith) || !background) {
         return false;
     }
     WaitForStartupWarmUp(progress, true);
@@ -1646,7 +1702,7 @@ bool PipelineCache::WarmStagedCatalog(u32 expected, const std::function<void(u32
     return warm.total == expected && warm.loaded == expected;
 }
 
-bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {
+bool PipelineCache::StartBackgroundWarmUp(bool from_catalog, bool skip_monolith) {
     if (!Storage::DataBase::Instance().ConcurrentReads()) {
         return false;
     }
@@ -1702,9 +1758,12 @@ bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {
     const size_t startup_hint = saved_startup_order.size();
     // One distributor lists and orders the entries; several readers load their stages (the metadata cost is file IO)
     // and push builds, so the priority entries reach the builders without a single reader thread in front of them.
-    warm.pool->Push([this, &warm, saved_order = std::move(saved_startup_order)]() mutable {
+    warm.pool->Push([this, &warm, skip_monolith, saved_order = std::move(saved_startup_order)]() mutable {
         auto& db = Storage::DataBase::Instance();
-        const auto blobs = db.ListBlobs(Storage::BlobType::PipelineKey);
+        auto blobs = db.ListBlobs(Storage::BlobType::PipelineKey);
+        if (skip_monolith) {
+            std::erase_if(blobs, IsMonolithPipeline);
+        }
         auto ordered = PipelineCachePolicy::OrderWarmupEntries(blobs, saved_order);
         warm.total.store(u32(ordered.names.size()), std::memory_order_relaxed);
         warm.startup_total.store(u32(ordered.priority_count), std::memory_order_relaxed);
@@ -1750,6 +1809,48 @@ bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {
     std::printf("Pipeline warm-up: loading (%u threads, %zu startup-priority)\n",
                 warm.threads, startup_hint);
     return true;
+}
+
+void PipelineCache::StartMonolithWarmUp(u64 hint_ns) {
+    // The successful startup batch left its pool idle. Reuse those threads for this batch.
+    auto warm = std::make_unique<BackgroundWarmup>();
+    warm->from_catalog = true;
+    warm->from_chapter = true;
+    warm->threads = background->threads;
+    warm->pool = std::move(background->pool);
+    warm->pool->failed = 0;
+    warm->started = std::chrono::steady_clock::now();
+    warm->total = u32(MonolithPipelineNames.size());
+    for (const auto& [key, pipeline] : graphics_pipelines) {
+        warm->game_graphics.Mark(key);
+    }
+    delete background;
+    background = warm.release();
+    monolith_warmup_pending = false;
+
+    auto& batch = *background;
+    aln_log_linef(stdout, "Chapter warm-up: t01_l01 queued %u pipelines %.1f ms after the asset request",
+                  batch.total.load(), (aln_runtime_perf_now_ns() - hint_ns) / 1e6);
+    batch.pool->Push([this, &batch] {
+        WarmStages stages;
+        auto& db = Storage::DataBase::Instance();
+        for (const auto name : MonolithPipelineNames) {
+            if (batch.stopping.load(std::memory_order_relaxed)) {
+                break;
+            }
+            const std::string key{name};
+            std::vector<u8> data;
+            db.Load(Storage::BlobType::PipelineKey, key, data);
+            if (data.empty()) {
+                batch.done.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (!ReadWarmEntry(batch, stages, std::move(data), key, false)) {
+                break;
+            }
+        }
+        return true;
+    });
 }
 
 bool PipelineCache::WaitForStartupWarmUp(const std::function<void(u32, u32)>& progress,
@@ -1992,6 +2093,11 @@ bool PipelineCache::MergeWarmStage(WarmStage& stage) {
 }
 
 void PipelineCache::PumpWarmUp() {
+    if (monolith_warmup_pending && background && background->finished) {
+        if (const auto hint = tear_monolith_load_hint_ns()) {
+            StartMonolithWarmUp(hint);
+        }
+    }
     if (!background || background->finished) {
         return;
     }
@@ -2066,7 +2172,7 @@ void PipelineCache::PumpWarmUp() {
     }
 
     const auto now = std::chrono::steady_clock::now();
-    if (now - warm.last_batch >= 16ms) {
+    if (!warm.from_chapter && now - warm.last_batch >= 16ms) {
         warm.last_batch = now;
         ++warm.batches;
         const u32 total = warm.total.load(std::memory_order_relaxed);
@@ -2077,7 +2183,7 @@ void PipelineCache::PumpWarmUp() {
         }
     }
 
-    if (now - warm.last_report >= 1s) {
+    if (!warm.from_chapter && now - warm.last_report >= 1s) {
         warm.last_report = now;
         std::printf("Warm-up progress: %.2f s, read %u, submitted %u, completed %u, done %u/%u, "
                     "batches %u, reading %u\n",
@@ -2087,6 +2193,14 @@ void PipelineCache::PumpWarmUp() {
     }
 
     if (warm.readers_left.load(std::memory_order_acquire) != 0 || !warm.pool->Idle() || !warm.built.Empty()) {
+        return;
+    }
+    if (warm.from_chapter) {
+        aln_log_linef(stdout, "Chapter warm-up: t01_l01 published %u/%u in %.1f ms (%u claimed by draws)",
+                      warm.loaded, warm.total.load(),
+                      std::chrono::duration<double, std::milli>(now - warm.started).count(),
+                      warm.skipped_game.load());
+        warm.finished = true;
         return;
     }
     std::printf("Pipeline warm-up: %u of %u pipelines in %.2f s (%u threads; "

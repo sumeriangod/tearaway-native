@@ -1163,7 +1163,8 @@ void TestPresenterStartupPolicy() {
     CHECK(Count(old_path.substr(wait), "AlnOverlay::SetLoading(false, 0, 0)") == 1);
 
     // Background warm-up still refuses a store that cannot be read concurrently, before it starts anything.
-    const auto start = Pos(serialization, "bool PipelineCache::StartBackgroundWarmUp(bool from_catalog) {");
+    const auto start = Pos(serialization,
+                           "bool PipelineCache::StartBackgroundWarmUp(bool from_catalog, bool skip_monolith) {");
     const auto guard = Pos(serialization, "if (!Storage::DataBase::Instance().ConcurrentReads()) {");
     const auto first_use = Pos(serialization, "background = new BackgroundWarmup;");
     CHECK(start < guard && guard < first_use);
@@ -1174,7 +1175,7 @@ void TestPresenterStartupPolicy() {
     CHECK(Count(serialization, "WaitForStartupWarmUp(progress, true)") == 2);
     const auto staged = Pos(serialization, "bool PipelineCache::WarmStagedCatalog(");
     const auto first_run = serialization.substr(staged, start - staged);
-    CHECK(Pos(first_run, "StartBackgroundWarmUp(true)") <
+    CHECK(Pos(first_run, "StartBackgroundWarmUp(true, skip_monolith)") <
           Pos(first_run, "WaitForStartupWarmUp(progress, true)"));
     CHECK(Pos(first_run, "WaitForStartupWarmUp(progress, true)") <
           Pos(first_run, "return warm.total == expected && warm.loaded == expected;"));

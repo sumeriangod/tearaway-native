@@ -5,20 +5,26 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
 #include <FidelityFX/host/ffx_opticalflow.h>
+#include <spirv/unified1/spirv.hpp11>
 
 #include "aln_settings.h"
 #include "video_core/host_shaders/fsr31_alpha_comp.h"
 #include "video_core/host_shaders/fsr31_flow_source_comp.h"
 #include "video_core/host_shaders/fsr31_inputs_comp.h"
+#include "common/scope_exit.h"
 #include "video_core/renderer_vulkan/vk_dlss.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/image.h"
@@ -174,6 +180,184 @@ bool CheckFfx(FfxErrorCode status, const char* operation) {
     return false;
 }
 
+struct ShaderArithmetic {
+    u32 fp16{};
+    u32 fp32{};
+    bool valid{};
+};
+
+ShaderArithmetic InspectShader(const VkShaderModuleCreateInfo& shader) {
+    const std::span words{shader.pCode, shader.codeSize / sizeof(u32)};
+    constexpr size_t header_size = 5;
+    if (words.size() < header_size || words[0] != spv::MagicNumber) {
+        return {};
+    }
+
+    std::unordered_map<u32, u32> float_widths;
+    ShaderArithmetic result{};
+    for (size_t i = header_size; i < words.size();) {
+        const auto count = words[i] >> spv::WordCountShift;
+        if (count == 0 || count > words.size() - i) {
+            return {};
+        }
+        const auto opcode = static_cast<spv::Op>(words[i] & spv::OpCodeMask);
+        switch (opcode) {
+        case spv::Op::OpTypeFloat:
+            if (count >= 3) float_widths.emplace(words[i + 1], words[i + 2]);
+            break;
+        case spv::Op::OpTypeVector:
+            if (count >= 4) {
+                const auto type = float_widths.find(words[i + 2]);
+                if (type != float_widths.end()) float_widths.emplace(words[i + 1], type->second);
+            }
+            break;
+        case spv::Op::OpFNegate:
+        case spv::Op::OpFAdd:
+        case spv::Op::OpFSub:
+        case spv::Op::OpFMul:
+        case spv::Op::OpFDiv:
+        case spv::Op::OpFRem:
+        case spv::Op::OpFMod:
+        case spv::Op::OpVectorTimesScalar:
+        case spv::Op::OpDot:
+            if (count >= 3) {
+                const auto type = float_widths.find(words[i + 1]);
+                if (type != float_widths.end()) {
+                    result.fp16 += type->second == 16;
+                    result.fp32 += type->second == 32;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+        i += count;
+    }
+    result.valid = true;
+    return result;
+}
+
+// The SDK creates pipelines and records dispatches synchronously. Restrict the
+// hooks to those calls from this FSR context, including when it shares its backend
+// with optical flow. Time intervals contain barriers and any other queued work.
+struct Fsr31VulkanDiagnostics {
+    struct Pass {
+        std::string name;
+        FfxPass id;
+        u32 permutation;
+        ShaderArithmetic arithmetic;
+        bool reported{};
+    };
+
+    struct Scope {
+        explicit Scope(Fsr31VulkanDiagnostics* diagnostics, GpuProfiler* timing = nullptr)
+            : previous{std::exchange(active, diagnostics)} {
+            if (diagnostics) {
+                diagnostics->profiler = timing;
+                diagnostics->pipeline = VK_NULL_HANDLE;
+                diagnostics->MarkBetweenDispatches();
+            }
+        }
+
+        ~Scope() {
+            active = previous;
+        }
+
+    private:
+        Fsr31VulkanDiagnostics* previous;
+    };
+
+    static FfxErrorCode CreatePipeline(FfxInterface* backend, FfxEffect effect, FfxPass pass,
+                                       u32 permutation, const FfxPipelineDescription* desc,
+                                       FfxUInt32 effect_context, FfxPipelineState* state) {
+        if (!active) return FFX_ERROR_INVALID_POINTER;
+        active->last_shader = {};
+        const auto result = active->create_pipeline(backend, effect, pass, permutation, desc,
+                                                    effect_context, state);
+        if (result == FFX_OK && effect == FFX_EFFECT_FSR3UPSCALER && state->pipeline) {
+            const std::wstring_view name{state->name};
+            active->passes.insert_or_assign(reinterpret_cast<VkPipeline>(state->pipeline),
+                                            Pass{{name.begin(), name.end()}, pass, permutation,
+                                                 active->last_shader});
+        }
+        return result;
+    }
+
+    static VKAPI_ATTR VkResult VKAPI_CALL CreateShaderModule(
+        VkDevice device, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks* allocator,
+        VkShaderModule* shader) {
+        const auto result = VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateShaderModule(device, info, allocator,
+                                                                              shader);
+        if (active && result == VK_SUCCESS) active->last_shader = InspectShader(*info);
+        return result;
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL BindPipeline(VkCommandBuffer cmd, VkPipelineBindPoint point,
+                                                   VkPipeline pipeline) {
+        if (active && point == VK_PIPELINE_BIND_POINT_COMPUTE) active->pipeline = pipeline;
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdBindPipeline(cmd, point, pipeline);
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL Dispatch(VkCommandBuffer cmd, u32 x, u32 y, u32 z) {
+        if (active) active->MarkDispatch();
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdDispatch(cmd, x, y, z);
+        if (active) active->MarkBetweenDispatches();
+    }
+
+    static VKAPI_ATTR void VKAPI_CALL DispatchIndirect(VkCommandBuffer cmd, VkBuffer args,
+                                                       VkDeviceSize offset) {
+        if (active) active->MarkDispatch();
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdDispatchIndirect(cmd, args, offset);
+        if (active) active->MarkBetweenDispatches();
+    }
+
+    static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL GetDeviceProcAddr(VkDevice device,
+                                                                    const char* name) {
+        const std::string_view function{name};
+        if (function == "vkCreateShaderModule") return reinterpret_cast<PFN_vkVoidFunction>(CreateShaderModule);
+        if (function == "vkCmdBindPipeline") return reinterpret_cast<PFN_vkVoidFunction>(BindPipeline);
+        if (function == "vkCmdDispatch") return reinterpret_cast<PFN_vkVoidFunction>(Dispatch);
+        if (function == "vkCmdDispatchIndirect") return reinterpret_cast<PFN_vkVoidFunction>(DispatchIndirect);
+        return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(device, name);
+    }
+
+    void MarkDispatch() {
+        const auto entry = passes.find(pipeline);
+        if (entry == passes.end()) {
+            if (!std::exchange(reported_unknown, true)) {
+                std::printf("FSR Vulkan shader: unrecognized dispatched pipeline\n");
+            }
+            if (profiler) profiler->Mark(0x4653523100feull, [] { return "FSR SDK unrecognized dispatch"; });
+            return;
+        }
+        auto& pass = entry->second;
+        if (!std::exchange(pass.reported, true)) {
+            std::printf("FSR Vulkan shader: %s, permutation=%#x, SPIR-V=%s, fp16_ops=%u, fp32_ops=%u\n",
+                        pass.name.c_str(), pass.permutation, pass.arithmetic.valid ? "observed" : "unavailable",
+                        pass.arithmetic.fp16, pass.arithmetic.fp32);
+        }
+        if (profiler) {
+            profiler->Mark(0x465352310100ull + pass.id, [&] { return "FSR SDK dispatch " + pass.name; });
+        }
+    }
+
+    void MarkBetweenDispatches() {
+        if (profiler) {
+            profiler->Mark(0x4653523100ffull, [] { return "FSR SDK between dispatches (barriers and other work)"; });
+        }
+    }
+
+    FfxCreatePipelineFunc create_pipeline{};
+
+private:
+    static inline thread_local Fsr31VulkanDiagnostics* active{};
+    std::unordered_map<VkPipeline, Pass> passes;
+    VkPipeline pipeline{};
+    ShaderArithmetic last_shader{};
+    GpuProfiler* profiler{};
+    bool reported_unknown{};
+};
+
 } // namespace
 
 struct Fsr31Pass::Context {
@@ -194,6 +378,7 @@ struct Fsr31Pass::Context {
     std::array<float, 2> previous_jitter{};
     std::chrono::steady_clock::time_point previous_frame{};
     Dlss* dlss{};
+    std::unique_ptr<Fsr31VulkanDiagnostics> diagnostics;
 
     VkDeviceContext vk_context{};
     std::vector<std::byte> scratch;
@@ -220,12 +405,17 @@ Fsr31Pass::Fsr31Pass(const Instance& instance, vk::Extent2D render, vk::Extent2D
     c.inverted_depth = inverted_depth;
     c.request_dlss = request_dlss;
     c.dlss = request_dlss ? instance.GetDlss() : nullptr;
+    const auto* diagnostics = std::getenv("TEAR_FSR_VULKAN_DIAGNOSTICS");
+    if (!request_dlss && diagnostics && std::string_view{diagnostics} == "1") {
+        c.diagnostics = std::make_unique<Fsr31VulkanDiagnostics>();
+    }
 
     constexpr size_t num_contexts = 2;
     c.vk_context = {
         .vkDevice = instance.GetDevice(),
         .vkPhysicalDevice = instance.GetPhysicalDevice(),
-        .vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
+        .vkDeviceProcAddr = c.diagnostics ? Fsr31VulkanDiagnostics::GetDeviceProcAddr
+                                         : VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr,
         .shaderFloat16Enabled = instance.IsShaderFloat16Supported(),
         .synchronization2Enabled = VK_TRUE,
     };
@@ -237,7 +427,7 @@ Fsr31Pass::Fsr31Pass(const Instance& instance, vk::Extent2D render, vk::Extent2D
         return;
     }
 
-    const FfxFsr3UpscalerContextDescription upscaler_desc{
+    FfxFsr3UpscalerContextDescription upscaler_desc{
         .flags = FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE |
                  FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE |
                  FFX_FSR3UPSCALER_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION |
@@ -246,10 +436,24 @@ Fsr31Pass::Fsr31Pass(const Instance& instance, vk::Extent2D render, vk::Extent2D
         .maxUpscaleSize = {output.width, output.height},
         .backendInterface = backend,
     };
-    c.has_upscaler = CheckFfx(ffxFsr3UpscalerContextCreate(&c.upscaler, &upscaler_desc),
-                              "upscaler context");
+    if (c.diagnostics) {
+        c.diagnostics->create_pipeline = backend.fpCreatePipeline;
+        upscaler_desc.backendInterface.fpCreatePipeline = Fsr31VulkanDiagnostics::CreatePipeline;
+    }
+    {
+        const Fsr31VulkanDiagnostics::Scope capture{c.diagnostics.get()};
+        c.has_upscaler = CheckFfx(ffxFsr3UpscalerContextCreate(&c.upscaler, &upscaler_desc),
+                                  "upscaler context");
+    }
     if (!c.has_upscaler) {
         return;
+    }
+    if (c.diagnostics) {
+        FfxDeviceCapabilities capabilities{};
+        const auto status = backend.fpGetDeviceCapabilities(&backend, &capabilities);
+        std::printf("FSR Vulkan diagnostics: shaderFloat16=%u, SDK fp16=%s\n",
+                    c.vk_context.shaderFloat16Enabled,
+                    status == FFX_OK ? (capabilities.fp16Supported ? "yes" : "no") : "unknown");
     }
     FfxOpticalflowContextDescription flow_desc{
         .backendInterface = backend,
@@ -345,6 +549,15 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
     if (!c.ready || !c.frame_started || !depth_msaa) {
         return {};
     }
+    auto* profiler = GpuProfiler::GetForTemporal();
+    const u64 previous_label = profiler ? profiler->Current() : 0;
+    SCOPE_EXIT {
+        if (profiler) profiler->Resume(previous_label);
+    };
+    const auto mark = [profiler](u64 key, const char* label) {
+        if (profiler) profiler->Mark(key, [label] { return label; });
+    };
+    mark(0x465352310001ull, "Temporal jitter alignment");
     if (!c.images_initialized) {
         for (auto* image : {&c.depth, &c.motion, &c.mask, &c.flow_source, &c.vectors, &c.scene_change,
                             &c.dilated_depth, &c.dilated_motion, &c.previous_depth, &c.result}) {
@@ -378,6 +591,7 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
                vk::AccessFlagBits2::eShaderSampledRead);
     auto aligned_color = c.flow_source.resource;
     aligned_color.state = FFX_RESOURCE_STATE_COMPUTE_READ;
+    mark(0x465352310002ull, "Temporal optical flow");
     const FfxOpticalflowDispatchDescription flow_desc{
         .commandList = ffxGetCommandListVK(cmd),
         .color = aligned_color,
@@ -394,6 +608,7 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
     }
     ComputeBarrier(cmd);
 
+    mark(0x465352310003ull, "Temporal motion vectors and depth");
     const std::array<vk::DescriptorImageInfo, 6> inputs{{
         {*c.nearest, depth_msaa, vk::ImageLayout::eDepthStencilReadOnlyOptimal},
         {*c.nearest, *c.vectors.view, General},
@@ -406,6 +621,7 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
     c.convert_inputs.Run(cmd, c.render, inputs, parameters);
     ComputeBarrier(cmd);
 
+    mark(0x465352310004ull, "Temporal reconstruction");
     bool dlss_applied = false;
     if (c.dlss && c.dlss->Ready()) {
         const DlssFrame frame{
@@ -449,8 +665,12 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
             .cameraFovAngleVertical = 1.0f,
             .viewSpaceToMetersFactor = 1.f,
         };
-        if (!CheckFfx(ffxFsr3UpscalerContextDispatch(&c.upscaler, &upscale_desc),
-                      "upscaler dispatch")) {
+        FfxErrorCode status;
+        {
+            const Fsr31VulkanDiagnostics::Scope capture{c.diagnostics.get(), profiler};
+            status = ffxFsr3UpscalerContextDispatch(&c.upscaler, &upscale_desc);
+        }
+        if (!CheckFfx(status, "upscaler dispatch")) {
             c.ready = false;
             AlnSettings::Get().active_temporal_upscaler.store(AlnGraphics::Upscaler::Off, std::memory_order_relaxed);
             return {};
@@ -463,6 +683,7 @@ vk::Image Fsr31Pass::Render(vk::CommandBuffer cmd, vk::Image color, vk::ImageVie
         }
     }
     ComputeBarrier(cmd);
+    mark(0x465352310005ull, "Temporal alpha restoration");
     const std::array<vk::DescriptorImageInfo, 2> alpha{{
         {*c.linear, color_view, ShaderRead},
         {{}, *c.result.view, General},

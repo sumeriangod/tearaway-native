@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "aln_runtime_perf.h"
+#include "tear_chapter_load.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -376,12 +377,62 @@ static int game_path(const char *p) {
            (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/')) ||
            !strncmp(p,"/addcont",8);
 }
+
+static int track_chapter_loads;
+static uint32_t active_chapter;
+static uint64_t monolith_load_hint_ns;
+
+void tear_track_chapter_loads(void) {
+    __atomic_store_n(&track_chapter_loads, 1, __ATOMIC_RELAXED);
+}
+
+uint32_t tear_active_chapter(void) {
+    return __atomic_load_n(&active_chapter, __ATOMIC_RELAXED);
+}
+
+uint64_t tear_monolith_load_hint_ns(void) {
+    return __atomic_load_n(&monolith_load_hint_ns, __ATOMIC_RELAXED);
+}
+
+static void note_chapter_load_hint(const char *path) {
+    /* The archive fallback can make this loose-file probe fail. The request is the hint. */
+    static const char prefix[] = "/app0/cache/assets$groups$01_PS4_Valleyfold$01_01_Valleyfold_StandingStones$";
+    if (!tear_monolith_load_hint_ns() && !strncmp(path, prefix, sizeof(prefix) - 1)) {
+        uint64_t absent = 0;
+        const uint64_t now = aln_runtime_perf_now_ns();
+        __atomic_compare_exchange_n(&monolith_load_hint_ns, &absent, now, 0,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    }
+}
+
+static void note_chapter_ambience(const char *path) {
+    /* The .fev registrations and spot sounds are shared. The ambience bank opens on entry. */
+    static const char prefix[] = "/app0/assets/audio/gamedata/ps4/amb_";
+    if (strncmp(path, prefix, sizeof(prefix) - 1)) {
+        return;
+    }
+    const char *name = path + sizeof(prefix) - 1;
+    const size_t size = strlen(name);
+    if (size < 11 || name[2] != '_' || name[5] != '_' || strcmp(name + size - 4, ".fsb") ||
+        !isdigit((unsigned char)name[0]) || !isdigit((unsigned char)name[1]) ||
+        !isdigit((unsigned char)name[3]) || !isdigit((unsigned char)name[4])) {
+        return;
+    }
+    const uint32_t territory = (name[0] - '0') * 10 + (name[1] - '0');
+    const uint32_t level = (name[3] - '0') * 10 + (name[4] - '0');
+    if (territory && level) {
+        __atomic_store_n(&active_chapter, territory * 100 + level, __ATOMIC_RELAXED);
+    }
+}
+
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
 static int64_t do_open(const char *guest,int flags,int mode) {
     if (game_path(guest) && (flags & (3|0x8|0x200|0x400|0x800))) return -EROFS;
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+    const int track_chapter = __atomic_load_n(&track_chapter_loads, __ATOMIC_RELAXED);
+    if (track_chapter) note_chapter_load_hint(guest);
 #ifdef _WIN32
     /* Windows cannot open a directory as a CRT descriptor: directories are listings only. */
     (void)mode;
@@ -415,6 +466,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     Listing *dir=NULL;
     if (!fstat(host,&s) && S_ISDIR(s.st_mode)) dir=list_directory(path);
 #endif
+    if (track_chapter && host >= 0 && !dir) note_chapter_ambience(guest);
     /* ALN_FILE_TRACE=1: every file the game opens. */
     static int file_trace=-1;
     if (file_trace<0) { const char *t=getenv("ALN_FILE_TRACE"); file_trace=t && t[0]=='1'; }

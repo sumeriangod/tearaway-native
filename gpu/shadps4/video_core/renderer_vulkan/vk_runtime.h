@@ -79,7 +79,8 @@ public:
     /// segment it interrupted continues afterwards.
     class TransferMark {
     public:
-        TransferMark(Runtime& runtime, const char* what, const VideoCore::Image& image);
+        TransferMark(Runtime& runtime, const char* what, const VideoCore::Image& image,
+                     bool temporal = false);
         ~TransferMark();
         TransferMark(const TransferMark&) = delete;
         TransferMark& operator=(const TransferMark&) = delete;
@@ -138,7 +139,7 @@ public:
 
 private:
     void ResolveScaledScene(VideoCore::Image& src, VideoCore::Image& dst, vk::Extent2D raster_extent,
-                            VideoCore::Image* scene_depth);
+                            VideoCore::Image* scene_depth, vk::Image resolve_source);
     void (*image_access_hook)(void*) = nullptr;
     void* image_access_context = nullptr;
     const Instance& instance;

@@ -294,12 +294,24 @@ bool ImageMappings::Contains(VAddr address, u64 size) {
     return mapped;
 }
 
-bool Recording() {
-    static const bool enabled = [] {
+namespace {
+enum class CaptureMode { Off, All, Chapter };
+
+CaptureMode RecipeCaptureMode() {
+    static const auto mode = [] {
         const char* value = std::getenv("TEARAWAY_RECORD_SHADER_RECIPES");
-        return value && std::string_view{value} == "1";
+        const std::string_view option = value ? value : "";
+        if (option == "chapter") {
+            return CaptureMode::Chapter;
+        }
+        return option == "1" ? CaptureMode::All : CaptureMode::Off;
     }();
-    return enabled;
+    return mode;
+}
+} // namespace
+
+bool Recording() {
+    return RecipeCaptureMode() != CaptureMode::Off;
 }
 
 void Record(const Shader::Info& info, const Shader::RuntimeInfo& runtime,
@@ -363,7 +375,7 @@ void SetGameDirectory(const char* root) {
 }
 
 std::optional<Catalog> LoadCatalog(std::string_view version) {
-    if (game_directory.empty() || Recording()) {
+    if (game_directory.empty() || RecipeCaptureMode() == CaptureMode::All) {
         return std::nullopt;
     }
     return ReadEmbeddedCatalog(version);

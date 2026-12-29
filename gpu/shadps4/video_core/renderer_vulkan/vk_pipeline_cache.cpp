@@ -12,18 +12,24 @@
 #include <unordered_set>
 #include "aln_threads.h"
 
+#include "common/elf_info.h"
 #include "common/hash.h"
 #include "common/shader_crash_context.h"
 #include "common/thread.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
 #include "aln_perf_counters.h"
+#include "aln_overlay.h"
+#include "aln_runtime_perf.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
+#include "log_line.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
+#include "tear_chapter_load.h"
+#include "tearaway_product.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -446,6 +452,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_, u32 sparse_page_shift)
     : instance{instance_}, scheduler{scheduler_}, liverpool{liverpool_},
       desc_heap{instance, scheduler.GetWorkSemaphore(), DescriptorHeapSizes} {
+    const auto* record_chapters = std::getenv("TEARAWAY_RECORD_CHAPTER_PIPELINES");
+    record_chapter_pipelines = record_chapters && std::string_view{record_chapters} == "1" &&
+                               IsTearawayTitle(Common::ElfInfo::Instance().GameSerial());
+    if (record_chapter_pipelines) {
+        tear_track_chapter_loads();
+    }
     sel.regs = &liverpool->regs;
     const auto& vk12_props = instance.GetVk12Properties();
     profile = Shader::Profile{
@@ -565,13 +577,38 @@ struct PhaseTimer {
     ~PhaseTimer() { Stop(); }
 };
 struct CompileTimer {
+    CompileTimer() = default;
+    CompileTimer(bool record, char type, u64 key) {
+        if (record) {
+            trace_type = type;
+            trace_key = key;
+            first_flip = AlnOverlay::FrameCounters().guest_flips;
+        }
+    }
+
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     ~CompileTimer() {
-        g_aln_compile_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                   std::chrono::steady_clock::now() - start)
-                                   .count());
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        g_aln_compile_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
         ++g_aln_compiles;
+        if (trace_type) {
+            const auto chapter = tear_active_chapter();
+            aln_log_linef(stdout,
+                          "Chapter pipeline build: t%02u_l%02u %c_0x%016llx flips=%llu-%llu "
+                          "end_ms=%.3f elapsed_ms=%.3f",
+                          chapter / 100, chapter % 100, trace_type,
+                          static_cast<unsigned long long>(trace_key),
+                          static_cast<unsigned long long>(first_flip),
+                          static_cast<unsigned long long>(AlnOverlay::FrameCounters().guest_flips),
+                          aln_runtime_perf_now_ns() / 1e6,
+                          std::chrono::duration<double, std::milli>(elapsed).count());
+        }
     }
+
+private:
+    char trace_type = 0;
+    u64 trace_key = 0;
+    u64 first_flip = 0;
 };
 } // namespace
 
@@ -864,6 +901,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
                 NoteStartupPipeline(
                     fmt::format("g_{:#018x}", std::hash<GraphicsPipelineKey>{}(prepared->key)));
             }
+            if (record_chapter_pipelines) {
+                NoteChapterPipeline('g', std::hash<GraphicsPipelineKey>{}(prepared->key));
+            }
             used_prepared = prepared;
             return pipeline;
         }
@@ -878,6 +918,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(sel.graphics_key);
     if (!startup_order.Full()) {
         NoteStartupPipeline(fmt::format("g_{:#018x}", pipeline_hash));
+    }
+    if (record_chapter_pipelines) {
+        NoteChapterPipeline('g', pipeline_hash);
     }
     if (AsyncCompilation() && !sel.regs->stage_enable.hs_en && !EmulatorSettings.IsShaderCollect()) {
         const auto found = graphics_pipelines.find(sel.graphics_key);
@@ -923,7 +966,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         MarkGameOwnedGraphics(sel.graphics_key);
         ++on_demand_pipeline_builds;
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
-        CompileTimer timer;
+        CompileTimer timer{record_chapter_pipelines, 'g', pipeline_hash};
 
         GraphicsPipeline::SerializationSupport sdata{};
         it.value() = CreateGamePipeline("graphics", [&] {
@@ -960,13 +1003,16 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
     if (!startup_order.Full()) {
         NoteStartupPipeline(fmt::format("c_{:#018x}", compute_key.value));
     }
+    if (record_chapter_pipelines) {
+        NoteChapterPipeline('c', compute_key.value);
+    }
     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
     if (is_new) {
         MarkGameOwnedCompute(compute_key);
         ++on_demand_pipeline_builds;
         const auto pipeline_hash = std::hash<ComputePipelineKey>{}(compute_key);
         LOG_INFO(Render_Vulkan, "Compiling compute pipeline {:#x}", pipeline_hash);
-        CompileTimer timer;
+        CompileTimer timer{record_chapter_pipelines, 'c', compute_key.value};
 
         ComputePipeline::SerializationSupport sdata{};
         it.value() = CreateGamePipeline("compute", [&] {

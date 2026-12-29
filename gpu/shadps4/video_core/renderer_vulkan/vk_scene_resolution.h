@@ -39,7 +39,11 @@ public:
         vk::ImageLayout layout;
         vk::ImageUsageFlags usage;
     };
-    Target Attachment(VideoCore::ImageId, const VideoCore::ImageViewInfo&);
+    Target Attachment(VideoCore::ImageId, const VideoCore::ImageViewInfo&,
+                      vk::Extent2D raster_extent = {}, bool load_contents = true);
+    /// Dedicated MSAA region, when it still holds the scene pixels for this native image.
+    vk::Image RasterResolveSource(const VideoCore::Image&, vk::Extent2D);
+    vk::ImageView RasterDepthSource(const VideoCore::Image&, vk::Extent2D);
     Target Read(VideoCore::ImageId, const VideoCore::ImageViewInfo&,
                 vk::PipelineStageFlags2 = vk::PipelineStageFlagBits2::eComputeShader,
                 vk::AccessFlags2 = vk::AccessFlagBits2::eShaderRead);
@@ -69,6 +73,8 @@ private:
         VideoCore::ImageId source{};
         u64 uid = 0;
         u32 level = 0; ///< mip level of the native image this proxy stands for
+        vk::Extent2D raster_extent{}; ///< MSAA region at the origin of the native image
+        vk::Image native_image{};
         VideoCore::UniqueImage image;
         std::vector<std::pair<VideoCore::ImageViewInfo, vk::UniqueImageView>> views;
         vk::ImageLayout layout = vk::ImageLayout::eUndefined;
@@ -77,7 +83,10 @@ private:
     static constexpr u64 Key(u64 uid, u32 level) {
         return uid << 4 | level;
     }
-    Entry& Get(VideoCore::ImageId, u32 level = 0);
+    Entry& Get(VideoCore::ImageId, u32 level = 0, vk::Extent2D raster_extent = {},
+               bool load_contents = true);
+    Entry* FindRasterSource(const VideoCore::Image&, vk::Extent2D);
+    void RetireEntry(std::unique_ptr<Entry>);
     vk::ImageView View(Entry&, const VideoCore::Image&, const VideoCore::ImageViewInfo&);
     void Copy(Entry&, VideoCore::Image&, bool to_native);
     // Depth/stencil formats without blit support (D32S8 on RADV) are resampled by a

@@ -6,6 +6,7 @@
 #include <functional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <shared_mutex>
 #include <variant>
 #include <boost/container/static_vector.hpp>
@@ -138,7 +139,7 @@ public:
     void WarmUp(const std::function<void(u32 done, u32 total)>& progress = {});
     /// aln: the same load on low-priority threads while the game runs; the GPU thread takes
     /// the results a few at a time (PumpWarmUp). False when it cannot (zip archive store).
-    bool StartBackgroundWarmUp(bool from_catalog = false);
+    bool StartBackgroundWarmUp(bool from_catalog = false, bool skip_monolith = false);
     // Keep using the warm-up pool while the loading screen owns the renderer.
     bool WaitForStartupWarmUp(const std::function<void(u32, u32)>& progress,
                               bool catalog_update = false);
@@ -185,7 +186,8 @@ private:
     bool LoadGraphicsPipeline(Serialization::Archive& ar, bool from_catalog = false,
                               std::shared_ptr<GraphicsPipeline>* equivalent = nullptr);
     bool LoadPipelineStage(u64 hash, size_t stage, bool from_catalog);
-    bool WarmStagedCatalog(u32 expected, const std::function<void(u32, u32)>& progress);
+    bool WarmStagedCatalog(u32 expected, bool skip_monolith,
+                           const std::function<void(u32, u32)>& progress);
 
     bool QueueShader(Program& program, Shader::HwStage stage, Shader::SwStage l_stage,
                      const Shader::ShaderParams& params, Shader::RuntimeInfo runtime_info,
@@ -208,12 +210,14 @@ private:
     bool ReadWarmEntry(BackgroundWarmup& warm, WarmStages& stages, std::vector<u8>&& data,
                        const std::string& name, bool priority);
     bool MergeWarmStage(WarmStage& stage);
+    void StartMonolithWarmUp(u64 hint_ns);
     void PumpWarmUp();
     void StopWarmUp();
     bool TryLoadProgramFromDisk(u64 pgm_hash);
     bool TryLoadPermutationFromDisk(Program& program, u64 pgm_hash,
                                     const Shader::StageSpecialization& wanted, size_t perm_idx);
     void NoteStartupPipeline(std::string_view blob_name);
+    void NoteChapterPipeline(char type, u64 key);
     void FlushFastStartMetadata();
     void MarkGameOwnedGraphics(const GraphicsPipelineKey& key);
     void MarkGameOwnedCompute(const ComputePipelineKey& key);
@@ -252,9 +256,14 @@ private:
     std::vector<vk::UniquePipelineCache> worker_pipeline_caches;
     bool worker_caches_seeded = false;
     bool cache_reusable = false;
-    /// aln: StartBackgroundWarmUp state; owned here, deleted by StopWarmUp.
+    /// State of the active or last warm-up batch.
     BackgroundWarmup* background = nullptr;
     PipelineCachePolicy::StartupOrderRecorder startup_order;
+    bool monolith_warmup_pending = false;
+    bool record_chapter_pipelines = false;
+    u32 inventory_chapter = 0;
+    std::unordered_set<u64> chapter_graphics;
+    std::unordered_set<u64> chapter_compute;
     std::atomic<u32> on_demand_shader_restores{0};
     std::atomic<u32> on_demand_pipeline_builds{0};
     /// aln: serial after a pipeline failed while warm-up threads built in parallel.

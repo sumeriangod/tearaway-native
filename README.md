@@ -6,14 +6,13 @@ A native PC port of Tearaway Unfolded for PlayStation 4 (PS4), targeting Windows
 
 The original PS4 x86-64 game runs through replacement system libraries and a Vulkan renderer derived from shadPS4. Bring the game files from your own copy of Tearaway Unfolded.
 
-## What's new in v0.3.0
+## What's new in v0.3.1
 
-- Fixed a black rectangle that could appear in cutscenes, the camera and customization at internal resolutions above 1080p.
-- The 1.04 catalog prepares 949 shader variants and 1,952 Vulkan pipelines before gameplay. Startup uses parallel pipeline preparation on supported NVIDIA drivers. The first launch after updating rebuilds the shader cache.
-- Hold **LT** and use the right stick to tilt the world on Xbox controllers. Hold **RT** to aim the Guiding Light.
-- Preview and export new pipeline recipes from **About → Shader pipelines** to help expand the startup catalog.
+- The 1.00 catalog prepares 567 Vulkan pipelines before gameplay, up from 395.
+- The 1.04 catalog prepares 1,981 pipelines, up from 1,952, with new recipes from chapter checkpoint runs.
+- Both catalogs cover the EU and USA copies. Some pipelines can still compile on the first visit to a scene.
 
-[Windows v0.3.0 release notes](docs/releases/v0.3.0.md) · [v0.2.9](docs/releases/v0.2.9.md) · [v0.2.8](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
+[Windows v0.3.1 release notes](docs/releases/v0.3.1.md) · [v0.3.0](docs/releases/v0.3.0.md) · [v0.2.9](docs/releases/v0.2.9.md) · [v0.2.8](docs/releases/v0.2.8.md) · [v0.2.7](docs/releases/v0.2.7.md) · [v0.2.6](docs/releases/v0.2.6.md) · [v0.2.5](docs/releases/v0.2.5.md) · [v0.2.4](docs/releases/v0.2.4.md) · [v0.2.3](docs/releases/v0.2.3.md) · [v0.2.2](docs/releases/v0.2.2.md) · [v0.2.1](docs/releases/v0.2.1.md) · [v0.2.0](docs/releases/v0.2.0.md)
 
 ## Play it
 

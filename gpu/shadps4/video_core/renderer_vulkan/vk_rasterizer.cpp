@@ -5,6 +5,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -1064,7 +1065,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     const auto& regs = Regs();
     // The pass copying a finished frame to a display buffer starts the profiler's next frame.
-    if (auto* profiler = GpuProfiler::Get(); profiler && regs.color_buffers[0] &&
+    if (auto* profiler = GpuProfiler::GetForTemporal(); profiler && regs.color_buffers[0] &&
         FrameCapture::IsDisplayBuffer(regs.color_buffers[0].Address())) {
         profiler->BeginFrame();
     }
@@ -1401,7 +1402,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
         scene_resolved = false;
         scene_is_ui = false;
         scaled_scene_extent = vk::Extent2D{};
-        if (auto* profiler = GpuProfiler::Get()) {
+        if (auto* profiler = GpuProfiler::GetForTemporal()) {
             profiler->BeginFrame();
         }
     }
@@ -3340,6 +3341,12 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
     const auto& regs = Regs();
     const auto& key = pipeline->GetGraphicsKey();
+    const auto& graphics = AlnSettings::Get();
+    const auto upscaler = graphics.upscaler.load();
+    const bool temporal = AlnGraphics::UsesTemporalUpscaler(upscaler);
+    const bool auto_scale = AlnGraphics::IsDlss(upscaler) && (graphics.features.load() & AlnSettings::SceneScale);
+    const bool scene_candidate = (tearaway_scale < 100 || temporal) && key.mrt_mask == 1 &&
+                                 key.num_samples == 4 && cb_descs[0].first;
     if (std::popcount(key.mrt_mask & 0x7f) >= 5 && db_desc.first &&
         scene_targets->EligibleScene(texture_cache.GetImage(db_desc.first))) scene_started = true;
     // A proxy attachment cannot represent MSAA or a feedback loop that reads the
@@ -3371,6 +3378,34 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                           !same_size(texture_cache.GetImage(db_desc.first), 0))) {
         reduced = false;
     }
+    static const bool compact_scene_targets = [] {
+        const char* enabled = std::getenv("TEAR_COMPACT_SCENE_TARGETS");
+        return enabled && *enabled && std::strcmp(enabled, "0") != 0;
+    }();
+    const auto can_use_compact_target = [&](const RenderTargetInfo& target, vk::Format format) {
+        const auto& [id, desc] = target;
+        if (!id) return false;
+        const auto& image = texture_cache.GetImage(id);
+        const auto& range = desc.view_info.range;
+        constexpr auto transfers = vk::ImageUsageFlagBits::eTransferSrc |
+                                   vk::ImageUsageFlagBits::eTransferDst;
+        return image.info.pixel_format == format && image.info.size.depth == 1 &&
+               image.info.size.width == EmulatorSettings.GetInternalScreenWidth() &&
+               image.info.size.height == EmulatorSettings.GetInternalScreenHeight() &&
+               image.info.resources.levels == 1 && image.info.resources.layers == 1 &&
+               range.base.level == 0 && range.base.layer == 0 && range.extent.levels == 1 &&
+               range.extent.layers == 1 && !image.binding.is_bound && !image.binding.needs_rebind &&
+               image.backing && image.backing->image.image_ci.samples == vk::SampleCountFlagBits::e4 &&
+               (image.backing->image.image_ci.usage & transfers) == transfers;
+    };
+    // Choose the attachments together. A pass that reads its own attachment stays on
+    // the guest images, including the native compositing and feedback-loop paths.
+    const bool defer_scene_attachments = compact_scene_targets && scene_candidate && !reduced &&
+        (tearaway_scale < 100 || auto_scale) && key.color_samples[0] == 4 &&
+        can_use_compact_target(cb_descs[0], vk::Format::eR16G16B16A16Sfloat) &&
+        can_use_compact_target(db_desc, vk::Format::eD32SfloatS8Uint);
+    vk::ImageLayout deferred_depth_layout{};
+    bool using_compact_targets = false;
     push_data.scene_size = reduced ? SceneResolution::Pack(scene_targets->Size()) : 0;
     if (AlnStats::enabled) {
         AlnStats::reduced_draws.fetch_add(reduced, std::memory_order_relaxed);
@@ -3403,7 +3438,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         const bool is_clear = texture_cache.IsMetaCleared(col_buf.CmaskAddress(), slice);
         texture_cache.TouchMeta(col_buf.CmaskAddress(), slice, false);
 
-        if (reduced) {
+        if (reduced || defer_scene_attachments) {
             // The native image is resolved lazily when a shader/copy actually reads it.
         } else if (image->binding.is_bound) {
             ASSERT_MSG(!image->binding.force_general,
@@ -3473,7 +3508,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                                     ? vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal
                                 : has_stencil ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
                                               : vk::ImageLayout::eDepthReadOnlyOptimal;
-        if (!reduced) {
+        if (defer_scene_attachments) {
+            deferred_depth_layout = new_layout;
+        } else if (!reduced) {
             needs_barrier |= runtime.Transit(&image, new_layout,
                                              vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                                  vk::PipelineStageFlagBits2::eLateFragmentTests,
@@ -3527,13 +3564,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         state.height = proxy.height;
         target_scale = {float(size.width) / 1920.0f, float(size.height) / 1080.0f};
     }
-    const auto& graphics = AlnSettings::Get();
-    const auto upscaler = graphics.upscaler.load();
-    const bool temporal = AlnGraphics::UsesTemporalUpscaler(upscaler);
-    const bool auto_scale = AlnGraphics::IsDlss(upscaler) && (graphics.features.load() & AlnSettings::SceneScale);
-    if ((tearaway_scale < 100 || temporal) && key.mrt_mask == 1 && key.num_samples == 4 &&
+    if (scene_candidate &&
         state.width == EmulatorSettings.GetInternalScreenWidth() &&
-        state.height == EmulatorSettings.GetInternalScreenHeight() && cb_descs[0].first) {
+        state.height == EmulatorSettings.GetInternalScreenHeight()) {
         const auto& color = texture_cache.GetImage(cb_descs[0].first);
         if (color.info.pixel_format == vk::Format::eR16G16B16A16Sfloat &&
             color.info.resources.layers == 1 && color.info.resources.levels == 1 &&
@@ -3593,8 +3626,50 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                 push_data.scene_size = SceneResolution::Pack(reference_scale);
                 state.width = size.width;
                 state.height = size.height;
+                if (defer_scene_attachments && size != output) {
+                    auto& color_attachment = state.color_attachments[0];
+                    const auto& [color_id, color_desc] = cb_descs[0];
+                    const auto target = scene_targets->Attachment(color_id, color_desc.view_info,
+                                                                  render, !color_attachment.is_clear);
+                    color_attachment.image_view = target.view;
+                    color_attachment.image_layout = target.layout;
+
+                    auto& depth_attachment = state.depth_stencil_attachment;
+                    const auto& [depth_id, depth_desc] = db_desc;
+                    const bool load_depth_stencil = !(depth_attachment.depth_clear &&
+                                                      depth_attachment.stencil_clear);
+                    const auto depth_target = scene_targets->Attachment(depth_id, depth_desc.view_info,
+                                                                       render, load_depth_stencil);
+                    depth_attachment.image_view = depth_target.view;
+                    depth_attachment.image_layout = depth_target.layout;
+                    using_compact_targets = true;
+                    static const bool logged = (aln_checkpoint(
+                        "3D scene attachments: %ux%u 4x MSAA, output %ux%u",
+                        size.width, size.height, output.width, output.height), true);
+                    (void)logged;
+                }
             }
         }
+    }
+    if (defer_scene_attachments && !using_compact_targets) {
+        const auto& [color_id, color_desc] = cb_descs[0];
+        auto& color = texture_cache.GetImage(color_id);
+        needs_barrier |= runtime.Transit(&color, vk::ImageLayout::eColorAttachmentOptimal,
+                                         vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+                                         vk::AccessFlagBits2::eColorAttachmentWrite |
+                                             vk::AccessFlagBits2::eColorAttachmentRead,
+                                         color_desc.view_info.range);
+        state.color_attachments[0].image_layout = color.backing->state.layout;
+
+        const auto& [depth_id, depth_desc] = db_desc;
+        auto& depth = texture_cache.GetImage(depth_id);
+        needs_barrier |= runtime.Transit(&depth, deferred_depth_layout,
+                                         vk::PipelineStageFlagBits2::eEarlyFragmentTests |
+                                             vk::PipelineStageFlagBits2::eLateFragmentTests,
+                                         vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
+                                             vk::AccessFlagBits2::eDepthStencilAttachmentRead,
+                                         depth_desc.view_info.range);
+        state.depth_stencil_attachment.image_layout = depth.backing->state.layout;
     }
     static const bool first_pass = (aln_checkpoint("GPU: first render pass %ux%u", state.width, state.height), true);
     (void)first_pass;
